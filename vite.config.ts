@@ -4,7 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
-const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
+const rootDir = import.meta.dirname;
+const firebaseConfigPath = path.resolve(rootDir, 'firebase-applet-config.json');
 if (!fs.existsSync(firebaseConfigPath)) {
   fs.writeFileSync(
     firebaseConfigPath,
@@ -33,7 +34,7 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {

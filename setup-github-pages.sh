@@ -22,7 +22,7 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -59,12 +59,16 @@ jobs:
         run: npm install --legacy-peer-deps || npm install --force
 
       - name: 5. Build Production Bundle (Vite + React + Tailwind)
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5' }}
         run: |
           npm run build
           touch dist/.nojekyll
           cp dist/index.html dist/404.html
 
       - name: 6. Configure GitHub Pages
+        id: pages
         uses: actions/configure-pages@v5
         with:
           enablement: true

@@ -26,7 +26,7 @@ echo   id-token: write
 echo.
 echo concurrency:
 echo   group: "pages"
-echo   cancel-in-progress: true
+echo   cancel-in-progress: false
 echo.
 echo jobs:
 echo   build:
@@ -40,21 +40,44 @@ echo         uses: actions/setup-node@v4
 echo         with:
 echo           node-version: 22
 echo.
-echo       - name: 3. Install Dependencies
+echo       - name: 3. Ensure Firebase Config Exists
+echo         run: ^|
+echo           if [ ! -f "firebase-applet-config.json" ]; then
+echo             cat ^<^< 'EOF' ^> firebase-applet-config.json
+echo           {
+echo             "projectId": "gen-lang-client-0068612636",
+echo             "appId": "1:294915648858:web:b83089c20ab24a27505763",
+echo             "apiKey": "AIzaSyAXCabVQnk0VqfCglvmiFSHeEtucZou3Mc",
+echo             "authDomain": "gen-lang-client-0068612636.firebaseapp.com",
+echo             "firestoreDatabaseId": "ai-studio-studentparcelman-0e2e98b1-248f-4518-ba3e-e8f8df5fc899",
+echo             "storageBucket": "gen-lang-client-0068612636.firebasestorage.app",
+echo             "messagingSenderId": "294915648858",
+echo             "measurementId": "",
+echo             "oAuthClientId": "294915648858-pl0knt6ddl6s9mj1i1qm76e9pp7fgq5m.apps.googleusercontent.com",
+echo             "recaptchaSiteKey": ""
+echo           }
+echo           EOF
+echo           fi
+echo.
+echo       - name: 4. Install Dependencies
 echo         run: npm install --legacy-peer-deps ^|^| npm install --force
 echo.
-echo       - name: 4. Build Production Bundle ^(Vite + React + Tailwind^)
+echo       - name: 5. Build Production Bundle ^(Vite + React + Tailwind^)
+echo         env:
+echo           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL ^|^| 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
+echo           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY ^|^| 'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5' }}
 echo         run: ^|
 echo           npm run build
 echo           touch dist/.nojekyll
 echo           cp dist/index.html dist/404.html
 echo.
-echo       - name: 5. Configure GitHub Pages
+echo       - name: 6. Configure GitHub Pages
+echo         id: pages
 echo         uses: actions/configure-pages@v5
 echo         with:
 echo           enablement: true
 echo.
-echo       - name: 6. Upload Build Artifact ^(dist/^)
+echo       - name: 7. Upload Build Artifact ^(dist/^)
 echo         uses: actions/upload-pages-artifact@v3
 echo         with:
 echo           path: './dist'
@@ -80,13 +103,27 @@ if "%REPO_URL%"=="" (
     goto END
 )
 
-git init
+if not exist ".git" git init
 git add .
 git commit -m "Fix GitHub Actions workflow for GitHub Pages"
 git branch -M main
 git remote remove origin 2>nul
 git remote add origin %REPO_URL%
 git push -u origin main
+if errorlevel 1 (
+    echo.
+    echo [คำแนะนำ] หาก Repository บน GitHub เพิ่งกู้คืนและมีประวัติเดิมอยู่แล้ว
+    echo กำลังดึงประวัติมาผสานและ Push ใหม่อีกครั้ง...
+    git pull origin main --allow-unrelated-histories --no-edit
+    git push -u origin main
+)
+
+echo.
+echo ============================================================================
+echo   ขั้นตอนสำคัญบน GitHub (สำหรับ Repository ที่สร้างใหม่หรือเพิ่งกู้คืน):
+echo   1. ไปที่ Settings ^> Pages ^> Source เลือกเป็น "GitHub Actions"
+echo   2. ไปที่แท็บ Actions ^> เลือก Workflow และกด "Run workflow"
+echo ============================================================================
 
 :END
 pause

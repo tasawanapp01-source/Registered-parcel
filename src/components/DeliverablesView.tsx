@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -67,12 +67,16 @@ jobs:
         run: npm install --legacy-peer-deps || npm install --force
 
       - name: 5. Build Production Bundle (Vite + React + Tailwind)
+        env:
+          VITE_SUPABASE_URL: \${{ secrets.VITE_SUPABASE_URL || 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: \${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5' }}
         run: |
           npm run build
           touch dist/.nojekyll
           cp dist/index.html dist/404.html
 
       - name: 6. Configure GitHub Pages
+        id: pages
         uses: actions/configure-pages@v5
         with:
           enablement: true
@@ -98,13 +102,15 @@ import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const rootDir = import.meta.dirname;
+
 export default defineConfig(() => {
   return {
     base: './',
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {
@@ -148,7 +154,7 @@ echo   id-token: write
 echo.
 echo concurrency:
 echo   group: "pages"
-echo   cancel-in-progress: true
+echo   cancel-in-progress: false
 echo.
 echo jobs:
 echo   build:
@@ -162,21 +168,44 @@ echo         uses: actions/setup-node@v4
 echo         with:
 echo           node-version: 22
 echo.
-echo       - name: 3. Install Dependencies
+echo       - name: 3. Ensure Firebase Config Exists
+echo         run: ^|
+echo           if [ ! -f "firebase-applet-config.json" ]; then
+echo             cat ^<^< 'EOF' ^> firebase-applet-config.json
+echo           {
+echo             "projectId": "gen-lang-client-0068612636",
+echo             "appId": "1:294915648858:web:b83089c20ab24a27505763",
+echo             "apiKey": "AIzaSyAXCabVQnk0VqfCglvmiFSHeEtucZou3Mc",
+echo             "authDomain": "gen-lang-client-0068612636.firebaseapp.com",
+echo             "firestoreDatabaseId": "ai-studio-studentparcelman-0e2e98b1-248f-4518-ba3e-e8f8df5fc899",
+echo             "storageBucket": "gen-lang-client-0068612636.firebasestorage.app",
+echo             "messagingSenderId": "294915648858",
+echo             "measurementId": "",
+echo             "oAuthClientId": "294915648858-pl0knt6ddl6s9mj1i1qm76e9pp7fgq5m.apps.googleusercontent.com",
+echo             "recaptchaSiteKey": ""
+echo           }
+echo           EOF
+echo           fi
+echo.
+echo       - name: 4. Install Dependencies
 echo         run: npm install --legacy-peer-deps ^|^| npm install --force
 echo.
-echo       - name: 4. Build Production Bundle ^(Vite + React + Tailwind^)
+echo       - name: 5. Build Production Bundle ^(Vite + React + Tailwind^)
+echo         env:
+echo           VITE_SUPABASE_URL: \${{ secrets.VITE_SUPABASE_URL ^|^| 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
+echo           VITE_SUPABASE_PUBLISHABLE_KEY: \${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY ^|^| 'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5' }}
 echo         run: ^|
 echo           npm run build
 echo           touch dist/.nojekyll
 echo           cp dist/index.html dist/404.html
 echo.
-echo       - name: 5. Configure GitHub Pages
+echo       - name: 6. Configure GitHub Pages
+echo         id: pages
 echo         uses: actions/configure-pages@v5
 echo         with:
 echo           enablement: true
 echo.
-echo       - name: 6. Upload Build Artifact ^(dist/^)
+echo       - name: 7. Upload Build Artifact ^(dist/^)
 echo         uses: actions/upload-pages-artifact@v3
 echo         with:
 echo           path: './dist'
@@ -208,19 +237,24 @@ if "%REPO_URL%"=="" (
     exit /b 0
 )
 
-git init
+if not exist ".git" git init
 git add .
 git commit -m "Deploy Student Parcel System to GitHub Pages"
 git branch -M main
 git remote remove origin 2>nul
 git remote add origin %REPO_URL%
 git push -u origin main
+if errorlevel 1 (
+    git pull origin main --allow-unrelated-histories --no-edit
+    git push -u origin main
+)
 
 echo.
 echo ============================================================================
 echo   อัปโหลดโค้ดขึ้น GitHub สำเร็จ!
-echo   ขั้นตอนสุดท้าย: ไปที่ GitHub Repo ^> Settings ^> Pages
-echo   ตรงหัวข้อ Build and deployment ^> Source ให้เลือกเป็น "GitHub Actions"
+echo   ขั้นตอนสำคัญ (โดยเฉพาะกรณีสร้างใหม่หรือกู้คืน Repository):
+echo   1. ไปที่ GitHub Repo ^> Settings ^> Pages ^> Source เลือกเป็น "GitHub Actions"
+echo   2. ไปที่แท็บ Actions ^> เลือก Workflow แล้วกด "Run workflow"
 echo ============================================================================
 pause
 `;
@@ -256,18 +290,21 @@ if [ -z "$REPO_URL" ]; then
   exit 0
 fi
 
-git init
+if [ ! -d ".git" ]; then
+  git init
+fi
 git add .
 git commit -m "Deploy Student Parcel System to GitHub Pages" || true
 git branch -M main
 git remote remove origin 2>/dev/null || true
 git remote add origin "$REPO_URL"
-git push -u origin main
+git push -u origin main || (git pull origin main --allow-unrelated-histories --no-edit && git push -u origin main)
 
 echo "============================================================================"
 echo "  อัปโหลดโค้ดขึ้น GitHub สำเร็จ!"
-echo "  ขั้นตอนสุดท้าย: ไปที่ GitHub Repo > Settings > Pages"
-echo "  ตรงหัวข้อ Build and deployment > Source ให้เลือกเป็น 'GitHub Actions'"
+echo "  ขั้นตอนสำคัญ (โดยเฉพาะกรณีสร้างใหม่หรือกู้คืน Repository):"
+echo "  1. ไปที่ GitHub Repo > Settings > Pages > Source เลือกเป็น 'GitHub Actions'"
+echo "  2. ไปที่แท็บ Actions > เลือก Workflow แล้วกด 'Run workflow'"
 echo "============================================================================"
 `;
 }
@@ -921,6 +958,9 @@ git push -u origin main`;
               </li>
               <li>
                 เมื่อ Push โค้ดใหม่ Workflow ใน <code className="font-mono">.github/workflows/deploy.yml</code> จะทำงานอัตโนมัติและเผยแพร่เว็บไซต์ภายใน 1-2 นาที
+              </li>
+              <li>
+                <strong>กรณีเพิ่งกู้คืน Repository (Restored Repo) แล้วขึ้น 404:</strong> GitHub จะปิด Pages อัตโนมัติเมื่อลบ/กู้คืน ให้เข้าไปเปิด <strong>Settings &gt; Pages &gt; Source = GitHub Actions</strong> จากนั้นไปที่แท็บ <strong>Actions</strong> แล้วกด <strong>Run workflow</strong> เพื่อ Deploy ใหม่
               </li>
             </ol>
           </div>

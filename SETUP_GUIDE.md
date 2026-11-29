@@ -82,9 +82,10 @@ git remote add origin https://github.com/<ชื่อผู้ใช้ขอ�
 git push -u origin main
 ```
 
-### ขั้นตอนสำคัญบนหน้าเว็บ GitHub (ตั้งค่าครั้งแรกครั้งเดียว)
+### ขั้นตอนสำคัญบนหน้าเว็บ GitHub (ตั้งค่าครั้งแรกครั้งเดียว หรือหลังกู้คืน Repository)
 1. ไปที่หน้า GitHub Repository ของคุณ > คลิกแท็บ **Settings** (ด้านบน)
 2. ที่เมนูด้านซ้าย คลิก **Pages**
 3. ในหัวข้อ **Build and deployment > Source** ให้เปลี่ยนจาก `Deploy from a branch` เป็น **`GitHub Actions`**
-4. ไปที่แท็บ **Actions** บน GitHub จะเห็น Workflow ชื่อ **"Deploy Student Parcel System to GitHub Pages"** กำลังทำงาน รอประมาณ 1–2 นาที เว็บไซต์จะออนไลน์พร้อมใช้งานทันที
-5. *(สำหรับ Google Sign-In บน Firebase)* ไปที่ [Firebase Console](https://console.firebase.google.com/) > **Authentication > Settings > Authorized domains** แล้วกด **Add domain** เพิ่ม `<ชื่อผู้ใช้ของคุณ>.github.io` เข้าไป
+4. ไปที่แท็บ **Actions** บน GitHub > เลือก **"Deploy Student Parcel System to GitHub Pages"** > หากยังไม่รันอัตโนมัติให้กดปุ่ม **Run workflow** รอประมาณ 1–2 นาที เว็บไซต์จะออนไลน์พร้อมใช้งานทันที
+5. *(กรณีเพิ่งกู้คืน Repository แล้วเข้าหน้าเว็บไม่ได้ / 404)* GitHub จะปิดระบบ GitHub Pages และล้างการ Deploy เดิมออกอัตโนมัติเมื่อลบและกู้คืน Repo ให้ทำตามข้อ 1–4 ใหม่ และตรวจสอบที่ **Settings > Actions > General > Workflow permissions** ว่าเลือกเป็น **Read and write permissions** แล้ว
+6. *(สำหรับ Google Sign-In บน Firebase)* ไปที่ [Firebase Console](https://console.firebase.google.com/) > **Authentication > Settings > Authorized domains** แล้วกด **Add domain** เพิ่ม `<ชื่อผู้ใช้ของคุณ>.github.io` เข้าไป
