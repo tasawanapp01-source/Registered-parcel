@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useRef, useEffect } from 'react';
 import {
   Search,
   CheckCircle2,
@@ -16,7 +16,11 @@ import {
   Edit3,
 } from 'lucide-react';
 import { useParcelSystem } from '../context/ParcelSystemContext';
-import { BarcodeCameraScanner, decodeBarcodeFromImageFile } from './BarcodeCameraScanner';
+import {
+  BarcodeCameraScanner,
+  decodeBarcodeFromImageFile,
+  dismissMobileKeyboard,
+} from './BarcodeCameraScanner';
 import { DeliveryDateModal } from './DeliveryDateModal';
 import { EditInboundParcelModal } from './EditInboundParcelModal';
 import {
@@ -63,6 +67,18 @@ export const TrackingView: React.FC = () => {
   // สถานะกล้องสแกนค้นหาพัสดุด้วยกล้องหลังมือถือ
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
   const [isScanningFile, setIsScanningFile] = useState<boolean>(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isScannerOpen) return;
+    searchInputRef.current?.blur();
+    dismissMobileKeyboard();
+    const timer = window.setTimeout(() => {
+      searchInputRef.current?.blur();
+      dismissMobileKeyboard();
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [isScannerOpen]);
 
   // สถานะ Modal สำหรับเลือกวันที่รับพัสดุเมื่อกดส่งมอบสำเร็จ
   const [deliveryModalParcel, setDeliveryModalParcel] = useState<Parcel | null>(null);
@@ -276,9 +292,17 @@ export const TrackingView: React.FC = () => {
               </label>
               <Search className="w-5 h-5 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
               <input
+                ref={searchInputRef}
                 id="tracking-search-input"
                 type="text"
+                inputMode={isScannerOpen ? 'none' : undefined}
+                readOnly={isScannerOpen}
                 value={searchInput}
+                onFocus={(e) => {
+                  if (isScannerOpen) {
+                    e.currentTarget.blur();
+                  }
+                }}
                 onChange={(e) => setSearchInput(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
@@ -319,7 +343,13 @@ export const TrackingView: React.FC = () => {
               {/* ปุ่มสแกนค้นหา */}
               <button
                 type="button"
-                onClick={() => setIsScannerOpen((prev) => !prev)}
+                onClick={() => {
+                  if (!isScannerOpen) {
+                    searchInputRef.current?.blur();
+                    dismissMobileKeyboard();
+                  }
+                  setIsScannerOpen((prev) => !prev);
+                }}
                 className="flex-1 sm:flex-none min-h-[52px] px-4 py-3 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-xs sm:text-sm font-bold rounded-xl flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
               >
                 <Camera className="w-4 h-4 shrink-0" />

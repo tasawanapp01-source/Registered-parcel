@@ -9,6 +9,31 @@ import {
   X,
 } from 'lucide-react';
 
+export function isMobileOrTabletDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const hasCoarsePointer = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+  const hasTouch =
+    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+    'ontouchstart' in window;
+  const mobileUa =
+    typeof navigator !== 'undefined' &&
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet/i.test(
+      navigator.userAgent
+    );
+  return hasCoarsePointer || mobileUa || (hasTouch && window.innerWidth <= 1024);
+}
+
+export function dismissMobileKeyboard(): void {
+  if (typeof document === 'undefined') return;
+  const activeEl = document.activeElement;
+  if (
+    activeEl instanceof HTMLElement &&
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName)
+  ) {
+    activeEl.blur();
+  }
+}
+
 export const SUPPORTED_BARCODE_FORMATS = [
   Html5QrcodeSupportedFormats.CODE_128,
   Html5QrcodeSupportedFormats.CODE_39,
@@ -467,14 +492,19 @@ export const BarcodeCameraScanner: React.FC<BarcodeCameraScannerProps> = ({
     [stopCurrentStream]
   );
 
-  // เปิดใช้งานกล้องเมื่อ isOpen = true
+  // เปิดใช้งานกล้องเมื่อ isOpen = true พร้อมปิดแป้นพิมพ์บนมือถือ/แท็บเล็ตทันที
   useEffect(() => {
     if (!isOpen) {
       stopCurrentStream();
       return;
     }
+    dismissMobileKeyboard();
+    const blurTimer = window.setTimeout(() => {
+      dismissMobileKeyboard();
+    }, 60);
     startCameraStream('environment');
     return () => {
+      window.clearTimeout(blurTimer);
       stopCurrentStream();
     };
   }, [isOpen, startCameraStream, stopCurrentStream]);

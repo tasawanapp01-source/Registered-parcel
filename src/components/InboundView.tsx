@@ -32,7 +32,12 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 import { useParcelSystem } from '../context/ParcelSystemContext';
-import { BarcodeCameraScanner, decodeBarcodeFromImageFile } from './BarcodeCameraScanner';
+import {
+  BarcodeCameraScanner,
+  decodeBarcodeFromImageFile,
+  isMobileOrTabletDevice,
+  dismissMobileKeyboard,
+} from './BarcodeCameraScanner';
 import { DeliveryDateModal } from './DeliveryDateModal';
 import { EditInboundParcelModal } from './EditInboundParcelModal';
 import { DuplicateParcelModal } from './DuplicateParcelModal';
@@ -285,6 +290,20 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
   // สถานะกล้องสแกนบาร์โค้ด
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
   const [isScanningFile, setIsScanningFile] = useState<boolean>(false);
+
+  // ปิดแป้นพิมพ์อัตโนมัติบนมือถือ/แท็บเล็ตเมื่อเปิดกล้องสแกนโค้ด
+  useEffect(() => {
+    if (!isScannerOpen) return;
+    trackingInputRef.current?.blur();
+    sixDigitsInputRef.current?.blur();
+    dismissMobileKeyboard();
+    const timer = window.setTimeout(() => {
+      trackingInputRef.current?.blur();
+      sixDigitsInputRef.current?.blur();
+      dismissMobileKeyboard();
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [isScannerOpen]);
 
   // สถานะ Modal สำหรับเลือกวันที่รับพัสดุ (กรณีเซ็นรับสำเร็จจากรายการล่าสุด)
   const [deliveryModalParcel, setDeliveryModalParcel] = useState<Parcel | null>(null);
@@ -692,7 +711,7 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
         setSixDigitsInput('');
         setLastScannedCode(null);
         setTimeout(() => {
-          if (trackingInputRef.current) {
+          if (trackingInputRef.current && !isMobileOrTabletDevice()) {
             trackingInputRef.current.focus();
           }
         }, 80);
@@ -910,20 +929,21 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
 
   const requestCameraPermissionAndOpenScanner = useCallback(() => {
     setFormError(null);
+    dismissMobileKeyboard();
+    trackingInputRef.current?.blur();
+    sixDigitsInputRef.current?.blur();
     setTrackingInputMode('full');
     setIsScannerOpen(true);
   }, []);
 
-  // เมื่อกดปุ่มสแกนโค้ด ให้แสดงในรูปแบบรับข้อมูลเลขพัสดุยิงบาร์โค้ดผ่านกล้อง
+  // เมื่อกดปุ่มสแกนโค้ด ให้เปิดกล้องสแกนบาร์โค้ดโดยไม่โฟกัสช่องกรอกเพื่อไม่ให้แป้นพิมพ์เด้งบนมือถือ/แท็บเล็ต
   const handleToggleScanner = useCallback(() => {
     setFormError(null);
+    dismissMobileKeyboard();
+    trackingInputRef.current?.blur();
+    sixDigitsInputRef.current?.blur();
     setTrackingInputMode('full');
     setIsScannerOpen(true);
-    setTimeout(() => {
-      if (trackingInputRef.current) {
-        trackingInputRef.current.focus();
-      }
-    }, 100);
   }, []);
 
   // สแกนบาร์โค้ดจากไฟล์ภาพถ่ายกล้องหลังมือถือ (Fallback / Mobile Camera Capture)
@@ -1237,6 +1257,7 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
     }
 
     setTimeout(() => {
+      if (isMobileOrTabletDevice()) return;
       if (sixDigitsInputRef.current) {
         sixDigitsInputRef.current.focus();
         sixDigitsInputRef.current.select();
@@ -1543,6 +1564,7 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
     setTimeout(() => {
       step1SectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       setActiveSectionId('step1');
+      if (isMobileOrTabletDevice() || isScannerOpen) return;
       if (trackingInputMode === 'six_digits' && courier !== 'ผู้ปกครองฝากส่ง') {
         sixDigitsInputRef.current?.focus({ preventScroll: true });
         sixDigitsInputRef.current?.select();
@@ -1551,7 +1573,7 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
         trackingInputRef.current?.select();
       }
     }, 120);
-  }, [trackingInputMode, courier]);
+  }, [trackingInputMode, courier, isScannerOpen]);
 
   const lastHandledQuickActionRef = useRef<number>(0);
 
@@ -1984,6 +2006,7 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
                   onClick={() => {
                     setActiveInboundStep(1);
                     setTimeout(() => {
+                      if (isMobileOrTabletDevice() || isScannerOpen) return;
                       if (trackingInputMode === 'six_digits' && courier !== 'ผู้ปกครองฝากส่ง') {
                         sixDigitsInputRef.current?.focus();
                         sixDigitsInputRef.current?.select();
@@ -2161,7 +2184,14 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
                         ref={trackingInputRef}
                         id="tracking-number-input"
                         type="text"
+                        inputMode={isScannerOpen ? 'none' : undefined}
+                        readOnly={isScannerOpen}
                         value={trackingNumber}
+                        onFocus={(e) => {
+                          if (isScannerOpen) {
+                            e.currentTarget.blur();
+                          }
+                        }}
                         onChange={(e) => handleTrackingChange(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
@@ -4357,10 +4387,12 @@ export const InboundView: React.FC<InboundViewProps> = ({ quickAction }) => {
           dismissedDuplicateTrackingRef.current = '';
           setDuplicateParcel(null);
           setIsDuplicateModalOpen(false);
-          if (trackingInputMode === 'six_digits' && courier !== 'ผู้ปกครองฝากส่ง') {
-            sixDigitsInputRef.current?.focus();
-          } else {
-            trackingInputRef.current?.focus();
+          if (!isMobileOrTabletDevice() && !isScannerOpen) {
+            if (trackingInputMode === 'six_digits' && courier !== 'ผู้ปกครองฝากส่ง') {
+              sixDigitsInputRef.current?.focus();
+            } else {
+              trackingInputRef.current?.focus();
+            }
           }
         }}
         onOpenEdit={(p) => {
