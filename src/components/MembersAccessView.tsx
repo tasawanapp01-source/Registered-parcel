@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Users,
   ShieldCheck,
@@ -15,6 +15,7 @@ import {
   Layers,
   FileEdit,
   ShieldAlert,
+  RotateCcw,
 } from 'lucide-react';
 import { useParcelSystem, UpsertMemberInput } from '../context/ParcelSystemContext';
 import {
@@ -84,6 +85,35 @@ export const MembersAccessView: React.FC = () => {
     teacherRole?.canDelete !== undefined ? teacherRole.canDelete : false
   );
 
+  // ซิงก์สถานะสิทธิ์ตามระดับกับข้อมูลล่าสุดจากฐานข้อมูลเมื่อโหลดเสร็จหรืออัปเดต
+  useEffect(() => {
+    if (adminRole) {
+      setAdminMenus(
+        adminRole.allowedMenus && adminRole.allowedMenus.length > 0
+          ? adminRole.allowedMenus
+          : [...ALL_MENU_KEYS]
+      );
+    }
+    if (staffRole) {
+      setStaffMenus(
+        staffRole.allowedMenus && staffRole.allowedMenus.length > 0
+          ? staffRole.allowedMenus
+          : [...DEFAULT_STAFF_MENU_KEYS]
+      );
+      setStaffCanEdit(staffRole.canEdit !== undefined ? staffRole.canEdit : true);
+      setStaffCanDelete(staffRole.canDelete !== undefined ? staffRole.canDelete : false);
+    }
+    if (teacherRole) {
+      setTeacherMenus(
+        teacherRole.allowedMenus && teacherRole.allowedMenus.length > 0
+          ? teacherRole.allowedMenus
+          : [...DEFAULT_TEACHER_MENU_KEYS]
+      );
+      setTeacherCanEdit(teacherRole.canEdit !== undefined ? teacherRole.canEdit : false);
+      setTeacherCanDelete(teacherRole.canDelete !== undefined ? teacherRole.canDelete : false);
+    }
+  }, [adminRole, staffRole, teacherRole]);
+
   const handleOpenAddModal = () => {
     setEditingMember(null);
     setFormData({
@@ -91,10 +121,10 @@ export const MembersAccessView: React.FC = () => {
       password: '1234',
       fullName: '',
       role: 'เจ้าหน้าที่',
-      allowedMenus: [...DEFAULT_STAFF_MENU_KEYS],
+      allowedMenus: staffRole?.allowedMenus ? [...staffRole.allowedMenus] : [...DEFAULT_STAFF_MENU_KEYS],
       useCustomMenus: false,
-      canEdit: true,
-      canDelete: false,
+      canEdit: staffRole?.canEdit !== undefined ? staffRole.canEdit : true,
+      canDelete: staffRole?.canDelete !== undefined ? staffRole.canDelete : false,
       active: true,
     });
     setFormError('');
@@ -131,17 +161,25 @@ export const MembersAccessView: React.FC = () => {
       setFormData((prev) => ({
         ...prev,
         role: newRole,
-        allowedMenus: prev.useCustomMenus ? prev.allowedMenus : [...DEFAULT_TEACHER_MENU_KEYS],
-        canEdit: false,
-        canDelete: false,
+        allowedMenus: prev.useCustomMenus
+          ? prev.allowedMenus
+          : teacherRole?.allowedMenus
+          ? [...teacherRole.allowedMenus]
+          : [...DEFAULT_TEACHER_MENU_KEYS],
+        canEdit: teacherRole?.canEdit !== undefined ? teacherRole.canEdit : false,
+        canDelete: teacherRole?.canDelete !== undefined ? teacherRole.canDelete : false,
       }));
     } else if (newRole === 'เจ้าหน้าที่') {
       setFormData((prev) => ({
         ...prev,
         role: newRole,
-        allowedMenus: prev.useCustomMenus ? prev.allowedMenus : [...DEFAULT_STAFF_MENU_KEYS],
-        canEdit: true,
-        canDelete: false,
+        allowedMenus: prev.useCustomMenus
+          ? prev.allowedMenus
+          : staffRole?.allowedMenus
+          ? [...staffRole.allowedMenus]
+          : [...DEFAULT_STAFF_MENU_KEYS],
+        canEdit: staffRole?.canEdit !== undefined ? staffRole.canEdit : true,
+        canDelete: staffRole?.canDelete !== undefined ? staffRole.canDelete : false,
       }));
     } else if (newRole === 'ผู้ดูแลระบบ') {
       setFormData((prev) => ({
@@ -210,6 +248,24 @@ export const MembersAccessView: React.FC = () => {
     await updateRolePermission('admin', adminMenus, true, true);
     await updateRolePermission('staff', staffMenus, staffCanEdit, staffCanDelete);
     await updateRolePermission('teacher', teacherMenus, teacherCanEdit, teacherCanDelete);
+  };
+
+  const handleResetDefaultRolePermissions = async () => {
+    const defaultAdminMenus = [...ALL_MENU_KEYS];
+    const defaultStaffMenus = [...DEFAULT_STAFF_MENU_KEYS];
+    const defaultTeacherMenus = [...DEFAULT_TEACHER_MENU_KEYS];
+
+    setAdminMenus(defaultAdminMenus);
+    setStaffMenus(defaultStaffMenus);
+    setStaffCanEdit(true);
+    setStaffCanDelete(false);
+    setTeacherMenus(defaultTeacherMenus);
+    setTeacherCanEdit(false);
+    setTeacherCanDelete(false);
+
+    await updateRolePermission('admin', defaultAdminMenus, true, true);
+    await updateRolePermission('staff', defaultStaffMenus, true, false);
+    await updateRolePermission('teacher', defaultTeacherMenus, false, false);
   };
 
   const toggleAdminRoleMenu = (key: AppMenuKey) => {
@@ -517,14 +573,26 @@ export const MembersAccessView: React.FC = () => {
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleSaveRolePermissions}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer self-start sm:self-auto"
-              >
-                <Check className="w-4 h-4" />
-                <span>บันทึกสิทธิ์ระดับสมาชิก</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  onClick={handleResetDefaultRolePermissions}
+                  title="คืนค่าสิทธิ์เมนูและสิทธิ์การทำงานเริ่มต้นสำหรับ Admin, Staff และ Teacher"
+                  className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>คืนค่าสิทธิ์เริ่มต้น (Admin / Staff)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleSaveRolePermissions}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>บันทึกสิทธิ์ระดับสมาชิก</span>
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">

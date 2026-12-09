@@ -28,11 +28,13 @@ import {
   Copy,
   ExternalLink,
   ArrowRightLeft,
+  ClipboardList,
 } from 'lucide-react';
 import { ParcelSystemProvider, useParcelSystem } from './context/ParcelSystemContext';
 import { SUPABASE_SQL_EDITOR_URL } from './services/supabase';
 import { Member, AppMenuKey, ALL_MENU_KEYS, APP_MENU_DEFINITIONS } from './types/parcel';
 import { InboundView, InboundQuickAction } from './components/InboundView';
+import { ParcelListView } from './components/ParcelListView';
 import { TrackingView } from './components/TrackingView';
 import { ManifestView } from './components/ManifestView';
 import { StudentsImportView } from './components/StudentsImportView';
@@ -164,11 +166,17 @@ const MainWorkspace: React.FC<MainWorkspaceProps> = ({ currentMember }) => {
     isMenuAllowed('parcel-rate-limit') ||
     isMenuAllowed('deliverables');
 
-  // บนมือถือ: รวมเมนู "ใบนำส่งหอพัก" และ "สถิติแดชบอร์ด" ไว้ในเมนูตั้งค่า
+  // บนมือถือ: รวมเมนู "รายการพัสดุ", "ใบนำส่งหอพัก" และ "สถิติแดชบอร์ด" ไว้ในเมนูตั้งค่า
   const hasAnyMobileSettingsMenu =
-    hasAnySettingsMenu || isMenuAllowed('manifest') || isMenuAllowed('dashboard');
+    hasAnySettingsMenu ||
+    isMenuAllowed('parcel-list') ||
+    isMenuAllowed('manifest') ||
+    isMenuAllowed('dashboard');
   const isMobileSettingsActive =
-    isSettingsActive || activeTab === 'manifest' || activeTab === 'dashboard';
+    isSettingsActive ||
+    activeTab === 'parcel-list' ||
+    activeTab === 'manifest' ||
+    activeTab === 'dashboard';
 
   const triggerInboundQuickAction = (type: InboundQuickAction['type']) => {
     if (!isMenuAllowed('inbound')) return;
@@ -239,7 +247,7 @@ const MainWorkspace: React.FC<MainWorkspaceProps> = ({ currentMember }) => {
           {/* Desktop Nav Links - กรองเฉพาะเมนูที่ผู้ใช้ปัจจุบันได้รับอนุญาต */}
           <nav
             aria-label="เมนูหลักของระบบ"
-            className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600"
+            className="hidden lg:flex items-center gap-5 xl:gap-6 text-sm font-medium text-slate-600"
           >
             {isMenuAllowed('inbound') && (
               <button
@@ -252,6 +260,20 @@ const MainWorkspace: React.FC<MainWorkspaceProps> = ({ currentMember }) => {
                 }`}
               >
                 รับเข้าพัสดุ
+              </button>
+            )}
+
+            {isMenuAllowed('parcel-list') && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('parcel-list')}
+                className={`py-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  activeTab === 'parcel-list'
+                    ? 'text-slate-900 font-bold underline underline-offset-8 decoration-2'
+                    : 'hover:text-slate-900 hover:underline underline-offset-8'
+                }`}
+              >
+                รายการพัสดุ
               </button>
             )}
 
@@ -930,6 +952,7 @@ const MainWorkspace: React.FC<MainWorkspaceProps> = ({ currentMember }) => {
         {activeTab === 'inbound' && isMenuAllowed('inbound') && (
           <InboundView quickAction={inboundQuickAction} />
         )}
+        {activeTab === 'parcel-list' && isMenuAllowed('parcel-list') && <ParcelListView />}
         {activeTab === 'tracking' && isMenuAllowed('tracking') && <TrackingView />}
         {activeTab === 'manifest' && isMenuAllowed('manifest') && <ManifestView />}
         {activeTab === 'students' && isMenuAllowed('students') && <StudentsImportView />}
@@ -1241,7 +1264,30 @@ const MainWorkspace: React.FC<MainWorkspaceProps> = ({ currentMember }) => {
             </div>
 
             <div className="space-y-2 overflow-y-auto pr-0.5">
-              {/* เมนูที่ย้ายมาจากแถบล่างมือถือ: ใบนำส่งหอพัก และ สถิติแดชบอร์ด */}
+              {/* เมนูที่ย้ายมาจากแถบล่างมือถือ: รายการพัสดุ, ใบนำส่งหอพัก และ สถิติแดชบอร์ด */}
+              {isMenuAllowed('parcel-list') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('parcel-list');
+                    setIsMobileSettingsOpen(false);
+                  }}
+                  className={`w-full p-3 text-left rounded-xl flex items-center gap-3 transition-colors ${
+                    activeTab === 'parcel-list'
+                      ? 'bg-indigo-50 border border-indigo-200 text-indigo-900 font-bold'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                    <ClipboardList className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold">รายการพัสดุ</div>
+                    <div className="text-[10px] text-slate-500 font-normal">ตารางรายการพัสดุแยกสถานะและหอพัก</div>
+                  </div>
+                </button>
+              )}
+
               {isMenuAllowed('manifest') && (
                 <button
                   type="button"
@@ -1288,7 +1334,7 @@ const MainWorkspace: React.FC<MainWorkspaceProps> = ({ currentMember }) => {
                 </button>
               )}
 
-              {(isMenuAllowed('manifest') || isMenuAllowed('dashboard')) && hasAnySettingsMenu && (
+              {(isMenuAllowed('parcel-list') || isMenuAllowed('manifest') || isMenuAllowed('dashboard')) && hasAnySettingsMenu && (
                 <div className="border-t border-slate-100 my-1" />
               )}
               {isMenuAllowed('students') && (

@@ -173,7 +173,7 @@ interface ParcelSystemContextValue {
   addInboundParcel: (input: NewParcelInput) => Promise<Parcel & { writeMode?: WriteTargetMode }>;
   updateParcelStatus: (parcelId: string, newStatus: ParcelStatus, note?: string, deliveredDate?: string) => Promise<void>;
   updateParcelDetails: (parcelId: string, updates: Partial<Parcel>) => Promise<void>;
-  bulkUpdateParcelStatus: (parcelIds: string[], newStatus: ParcelStatus, deliveredDate?: string) => Promise<void>;
+  bulkUpdateParcelStatus: (parcelIds: string[], newStatus: ParcelStatus, deliveredDate?: string, note?: string) => Promise<void>;
   deleteParcel: (parcelId: string) => Promise<void>;
   bulkDeleteParcels: (parcelIds: string[], reasonLabel?: string) => Promise<number>;
   bulkDeleteParcelsByDorm: (dormitory: string, statusFilter?: string) => Promise<number>;
@@ -1150,7 +1150,8 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
     async (
       parcelIds: string[],
       newStatus: ParcelStatus,
-      deliveredDate?: string
+      deliveredDate?: string,
+      note?: string
     ): Promise<void> => {
       if (parcelIds.length === 0) return;
       const targetSet = new Set(parcelIds);
@@ -1158,6 +1159,7 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
         newStatus === 'ส่งมอบสำเร็จ'
           ? (deliveredDate || getRelativeDateString(0)).slice(0, 20)
           : '';
+      const trimmedNote = note !== undefined ? note.trim().slice(0, 300) : '';
       const isoNow = new Date().toISOString();
       const actor = getCurrentActorAttribution();
       const writeItems: SupabaseWriteItem[] = [];
@@ -1169,6 +1171,7 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
             ...p,
             status: newStatus,
             deliveredDate: effectiveDeliveredDate,
+            ...(trimmedNote ? { note: trimmedNote } : {}),
             recordedByMemberId: p.recordedByMemberId || actor.memberId,
             recordedByName: p.recordedByName || actor.name,
             recordedByRole: p.recordedByRole || actor.role,

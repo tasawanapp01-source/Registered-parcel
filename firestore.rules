@@ -53,6 +53,7 @@ service cloud.firestore {
         menus.size() <= 15 &&
         menus.hasOnly([
           'inbound',
+          'parcel-list',
           'tracking',
           'manifest',
           'students',

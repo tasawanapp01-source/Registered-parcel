@@ -291,7 +291,7 @@
         },
         "allowedMenus": {
           "type": "array",
-          "description": "รายการรหัสเมนูที่อนุญาตให้เข้าถึง (inbound, tracking, manifest, students, dashboard, bulk-delete, backup-restore, members, deliverables)"
+          "description": "รายการรหัสเมนูที่อนุญาตให้เข้าถึง (inbound, parcel-list, tracking, manifest, students, dashboard, parcel-rate-limit, bulk-delete, backup-restore, members, deliverables)"
         },
         "useCustomMenus": {
           "type": "boolean",
@@ -373,7 +373,7 @@
         },
         "allowedMenus": {
           "type": "array",
-          "description": "รายการเมนูที่อนุญาตสำหรับระดับนี้ (inbound, tracking, manifest, students, dashboard, bulk-delete, backup-restore, members, deliverables)"
+          "description": "รายการเมนูที่อนุญาตสำหรับระดับนี้ (inbound, parcel-list, tracking, manifest, students, dashboard, parcel-rate-limit, bulk-delete, backup-restore, members, deliverables)"
         },
         "canEdit": {
           "type": "boolean",

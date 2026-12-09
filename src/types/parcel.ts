@@ -86,6 +86,7 @@ export interface DormitoryTheme {
 
 export type AppMenuKey =
   | 'inbound'
+  | 'parcel-list'
   | 'tracking'
   | 'manifest'
   | 'students'
@@ -112,6 +113,12 @@ export const APP_MENU_DEFINITIONS: AppMenuDefinition[] = [
     label: 'รับเข้าพัสดุ',
     shortLabel: 'รับเข้า',
     description: 'สแกนบาร์โค้ด ลงทะเบียนรับเข้าพัสดุ และคัดแยกหอพัก',
+  },
+  {
+    key: 'parcel-list',
+    label: 'รายการพัสดุ',
+    shortLabel: 'รายการพัสดุ',
+    description: 'แสดงตารางรายการพัสดุแยกตามสถานะ แยกหอพัก พร้อมตัวแบ่งหน้าแสดงข้อมูล',
   },
   {
     key: 'tracking',
@@ -175,6 +182,7 @@ export const APP_MENU_DEFINITIONS: AppMenuDefinition[] = [
 
 export const ALL_MENU_KEYS: AppMenuKey[] = [
   'inbound',
+  'parcel-list',
   'tracking',
   'manifest',
   'students',
@@ -188,6 +196,7 @@ export const ALL_MENU_KEYS: AppMenuKey[] = [
 
 export const DEFAULT_STAFF_MENU_KEYS: AppMenuKey[] = [
   'inbound',
+  'parcel-list',
   'tracking',
   'manifest',
 ];
@@ -199,6 +208,7 @@ export const DEFAULT_TEACHER_MENU_KEYS: AppMenuKey[] = [
 
 export const DEFAULT_USER_MENU_KEYS: AppMenuKey[] = [
   'inbound',
+  'parcel-list',
   'tracking',
   'manifest',
 ];
