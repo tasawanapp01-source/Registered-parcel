@@ -17,19 +17,19 @@ import {
   Edit3,
   Trash2,
   Calendar,
-  Download,
   RotateCcw,
   CheckSquare,
   Square,
   ArrowUpDown,
-  Lock,
   ListChecks,
   Barcode,
   Check,
+  Printer,
 } from 'lucide-react';
 import { useParcelSystem } from '../context/ParcelSystemContext';
 import { DeliveryDateModal } from './DeliveryDateModal';
 import { EditInboundParcelModal } from './EditInboundParcelModal';
+import { ManifestPrintPreviewModal } from './ManifestPrintPreviewModal';
 import {
   Parcel,
   getAvailableDormitories,
@@ -171,6 +171,34 @@ function getStatusDisplayLabel(status: Parcel['status']): string {
   return status;
 }
 
+const THAI_MONTHS_FULL = [
+  'มกราคม',
+  'กุมภาพันธ์',
+  'มีนาคม',
+  'เมษายน',
+  'พฤษภาคม',
+  'มิถุนายน',
+  'กรกฎาคม',
+  'สิงหาคม',
+  'กันยายน',
+  'ตุลาคม',
+  'พฤศจิกายน',
+  'ธันวาคม',
+];
+
+function formatThaiFullDateDisplay(isoDateStr: string): string {
+  if (!isoDateStr) return '';
+  const parts = isoDateStr.split('-');
+  if (parts.length !== 3) return isoDateStr;
+  const yearAD = parseInt(parts[0], 10);
+  const monthIdx = parseInt(parts[1], 10) - 1;
+  const day = parseInt(parts[2], 10);
+  if (isNaN(yearAD) || isNaN(monthIdx) || isNaN(day) || !THAI_MONTHS_FULL[monthIdx]) {
+    return isoDateStr;
+  }
+  return `${day} ${THAI_MONTHS_FULL[monthIdx]} ${yearAD + 543}`;
+}
+
 function buildPaginationItems(current: number, total: number): (number | 'ellipsis-left' | 'ellipsis-right')[] {
   if (total <= 7) {
     return Array.from({ length: total }, (_, idx) => idx + 1);
@@ -228,8 +256,25 @@ export const ParcelListView: React.FC = () => {
   const [bulkSignNote, setBulkSignNote] = useState<string>('');
   const [isBulkSubmitting, setIsBulkSubmitting] = useState<boolean>(false);
 
+  // Print Preview Modal state (เหมือนใบนำส่ง)
+  const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState<boolean>(false);
+  const [printSelectedOnly, setPrintSelectedOnly] = useState<boolean>(false);
+
   const todayIsoStr = useMemo(() => getRelativeDateString(0), []);
   const yesterdayIsoStr = useMemo(() => getRelativeDateString(1), []);
+  const todayThaiDisplay = useMemo(() => formatThaiFullDateDisplay(todayIsoStr), [todayIsoStr]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPrintSelectedOnly(false);
+        setIsPrintPreviewOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const availableDormitories = useMemo(() => {
     const rawList = getAvailableDormitories(students, parcels);
@@ -318,19 +363,9 @@ export const ParcelListView: React.FC = () => {
     return { map, unassignedCount, totalInCategory };
   }, [searchMatchedParcels, activeCategory]);
 
-  // กรอง + เรียงลำดับรายการสำหรับตาราง
-  const filteredAndSortedParcels = useMemo(() => {
-    const filtered = searchMatchedParcels.filter((p) => {
-      if (!matchesCategory(p, activeCategory)) return false;
-      if (selectedDormitory !== 'ALL') {
-        if (selectedDormitory === UNASSIGNED_DORM_FILTER) {
-          return isUnassignedDormitoryName(p.dormitory);
-        }
-        return (p.dormitory || '').trim() === selectedDormitory;
-      }
-      return true;
-    });
-
+  // กรองตามหมวดหมู่ + คำค้นหา และเรียงลำดับ (ก่อนกรองหอพัก เพื่อให้หน้าตัวอย่างการพิมพ์สลับหอพักได้เหมือนใบนำส่ง)
+  const categoryAndSearchSortedParcels = useMemo(() => {
+    const filtered = searchMatchedParcels.filter((p) => matchesCategory(p, activeCategory));
     const sorted = [...filtered];
     sorted.sort((a, b) => {
       if (sortBy === 'oldest') {
@@ -351,9 +386,21 @@ export const ParcelListView: React.FC = () => {
       // newest
       return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
     });
-
     return sorted;
-  }, [searchMatchedParcels, activeCategory, selectedDormitory, sortBy]);
+  }, [searchMatchedParcels, activeCategory, sortBy]);
+
+  // กรองตามหอพักที่เลือกสำหรับตาราง
+  const filteredAndSortedParcels = useMemo(() => {
+    if (selectedDormitory === 'ALL') {
+      return categoryAndSearchSortedParcels;
+    }
+    if (selectedDormitory === UNASSIGNED_DORM_FILTER) {
+      return categoryAndSearchSortedParcels.filter((p) => isUnassignedDormitoryName(p.dormitory));
+    }
+    return categoryAndSearchSortedParcels.filter(
+      (p) => (p.dormitory || '').trim() === selectedDormitory
+    );
+  }, [categoryAndSearchSortedParcels, selectedDormitory]);
 
   // รีเซ็ตหน้าเป็นหน้า 1 เมื่อเปลี่ยนหมวดหมู่ หอพัก คำค้นหา การเรียง หรือจำนวนต่อหน้า
   useEffect(() => {
@@ -592,75 +639,6 @@ export const ParcelListView: React.FC = () => {
     setSelectedParcelIds((prev) => prev.filter((id) => id !== parcel.id));
   };
 
-  const handleExportCsv = () => {
-    if (filteredAndSortedParcels.length === 0) return;
-    const activeTabInfo = CATEGORY_TABS.find((t) => t.key === activeCategory);
-    const headers = [
-      'ลำดับ',
-      'เลขพัสดุ',
-      'บริษัทขนส่ง',
-      'รหัสนักเรียน',
-      'ชื่อ-นามสกุลนักเรียน',
-      'ชื่อเล่น',
-      'ชั้น/ห้อง',
-      'หอพัก',
-      'ห้องพักหอ',
-      'เตียง',
-      'ประเภทสิ่งของ',
-      'สถานะพัสดุ',
-      'วันที่รับเข้า',
-      'เวลารับเข้า',
-      'วันที่ส่งมอบสำเร็จ',
-      'หมายเหตุ',
-    ];
-
-    const escapeCsv = (val: unknown) => {
-      const str = String(val ?? '');
-      return `"${str.replace(/"/g, '""')}"`;
-    };
-
-    const rows = filteredAndSortedParcels.map((p, idx) => [
-      idx + 1,
-      p.trackingNumber,
-      p.courier,
-      isUnknownOwnerParcel(p) ? '-' : formatStudentCode(p.studentCode),
-      p.studentFullName || '-',
-      p.nickname || '-',
-      p.gradeRoom || '-',
-      p.dormitory || '-',
-      p.dormRoom || '-',
-      p.bed || '-',
-      p.category || '-',
-      getStatusDisplayLabel(p.status),
-      formatThaiSlashDate(p.receivedDate),
-      `${formatTimeFromParcel(p)} น.`,
-      p.status === 'ส่งมอบสำเร็จ'
-        ? formatThaiSlashDate(p.deliveredDate || p.receivedDate || p.updatedAt)
-        : '-',
-      p.note || '',
-    ]);
-
-    const csvContent =
-      '\uFEFF' +
-      [headers.map(escapeCsv).join(','), ...rows.map((r) => r.map(escapeCsv).join(','))].join('\n');
-
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const dormTag =
-      selectedDormitory === 'ALL'
-        ? 'all-dorms'
-        : selectedDormitory === UNASSIGNED_DORM_FILTER
-        ? 'unassigned'
-        : selectedDormitory;
-    link.download = `parcel-list_${activeTabInfo?.key.toLowerCase() || 'all'}_${dormTag}_${todayIsoStr}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
   const activeCategoryMeta = CATEGORY_TABS.find((t) => t.key === activeCategory) || CATEGORY_TABS[0];
 
   return (
@@ -688,21 +666,34 @@ export const ParcelListView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* สิทธิ์การทำงานของผู้ใช้งานปัจจุบัน */}
-          <span
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap ${
-              canCurrentMemberEdit
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                : 'bg-slate-100 text-slate-600 border-slate-200'
-            }`}
-          >
-            {!canCurrentMemberEdit && <Lock className="w-3.5 h-3.5 text-slate-500" />}
-            <span>
-              สิทธิ์ ({currentMember?.role || 'ผู้ใช้งาน'}):{' '}
-              {canCurrentMemberEdit ? 'แก้ไข/ส่งมอบได้' : 'ดูรายการอย่างเดียว'}
-              {canCurrentMemberDelete ? ' · ลบได้' : ''}
-            </span>
-          </span>
+          {(() => {
+            const allTab = CATEGORY_TABS[0];
+            const AllIcon = allTab.icon;
+            const isAllActive = activeCategory === allTab.key;
+            const allCount = categoryCounts[allTab.key];
+
+            return (
+              <button
+                type="button"
+                onClick={() => setActiveCategory(allTab.key)}
+                className={`px-3.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  isAllActive
+                    ? allTab.activeClass
+                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                <AllIcon className="w-4 h-4 shrink-0" />
+                <span>{allTab.label}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-md font-mono text-[11px] font-extrabold tabular-nums ${
+                    isAllActive ? allTab.badgeActiveClass : allTab.badgeInactiveClass
+                  }`}
+                >
+                  {allCount.toLocaleString()}
+                </span>
+              </button>
+            );
+          })()}
 
           {canCurrentMemberEdit && (
             <button
@@ -729,20 +720,23 @@ export const ParcelListView: React.FC = () => {
 
           <button
             type="button"
-            onClick={handleExportCsv}
+            onClick={() => {
+              setPrintSelectedOnly(false);
+              setIsPrintPreviewOpen(true);
+            }}
             disabled={filteredAndSortedParcels.length === 0}
-            className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
           >
-            <Download className="w-4 h-4 text-indigo-600" />
-            <span>ส่งออก CSV ({totalItems.toLocaleString()})</span>
+            <Printer className="w-4 h-4 text-emerald-400" />
+            <span>พิมพ์ใบรายการ (Print A4)</span>
           </button>
         </div>
       </div>
 
-      {/* 6 Category Tabs */}
+      {/* Category Tabs (5 หมวดหมู่ย่อย) */}
       <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
-          {CATEGORY_TABS.map((tab) => {
+          {CATEGORY_TABS.filter((tab) => tab.key !== 'ALL_REGISTERED').map((tab) => {
             const Icon = tab.icon;
             const isActive = activeCategory === tab.key;
             const count = categoryCounts[tab.key];
@@ -942,6 +936,17 @@ export const ParcelListView: React.FC = () => {
                   className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer whitespace-nowrap"
                 >
                   ล้างที่เลือก
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintSelectedOnly(true);
+                    setIsPrintPreviewOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer whitespace-nowrap"
+                >
+                  <Printer className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>พิมพ์ที่เลือก ({selectedParcelIds.length})</span>
                 </button>
                 <button
                   type="button"
@@ -1290,6 +1295,31 @@ export const ParcelListView: React.FC = () => {
                 </button>
               </nav>
             )}
+          </div>
+        )}
+
+        {/* แถบปุ่มพิมพ์เอกสารแบบใบนำส่งท้ายตาราง */}
+        {totalItems > 0 && (
+          <div className="px-4 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-slate-600">
+              <p className="font-bold text-slate-900">
+                พิมพ์ใบรายการนำส่งและเซ็นรับพัสดุ (Print A4)
+              </p>
+              <p className="text-slate-500 mt-0.5">
+                แสดงตัวอย่างการพิมพ์เหมือนใบนำส่งหอพัก รองรับกระดาษ A4 แนวตั้งและแนวนอน
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setPrintSelectedOnly(false);
+                setIsPrintPreviewOpen(true);
+              }}
+              className="px-5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold rounded-xl transition-all inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm shrink-0"
+            >
+              <Printer className="w-4 h-4 text-emerald-400" />
+              <span>พิมพ์ใบรายการ (Print A4)</span>
+            </button>
           </div>
         )}
       </div>
@@ -1646,6 +1676,52 @@ export const ParcelListView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* หน้าต่างตัวอย่างการพิมพ์แบบใบนำส่ง (A4 Portrait / Landscape) */}
+      <ManifestPrintPreviewModal
+        isOpen={isPrintPreviewOpen}
+        onClose={() => {
+          setIsPrintPreviewOpen(false);
+          setPrintSelectedOnly(false);
+        }}
+        parcels={printSelectedOnly ? selectedParcelsList : filteredAndSortedParcels}
+        allStatusFilteredParcels={
+          printSelectedOnly
+            ? selectedParcelsList
+            : selectedDormitory === UNASSIGNED_DORM_FILTER
+            ? filteredAndSortedParcels
+            : categoryAndSearchSortedParcels
+        }
+        allParcels={parcels}
+        availableDormitories={availableDormitories}
+        dormitory={
+          printSelectedOnly || selectedDormitory === UNASSIGNED_DORM_FILTER
+            ? 'ALL'
+            : selectedDormitory
+        }
+        activeTheme={
+          printSelectedOnly ||
+          selectedDormitory === 'ALL' ||
+          selectedDormitory === UNASSIGNED_DORM_FILTER
+            ? getDormitoryTheme('ทุกหอพักรวม')
+            : getDormitoryTheme(selectedDormitory)
+        }
+        printDateDisplay={todayThaiDisplay}
+        selectedStatusLabel={
+          printSelectedOnly
+            ? `${activeCategoryMeta.label} (เฉพาะที่เลือก ${selectedParcelsList.length} รายการ)`
+            : activeCategoryMeta.label
+        }
+        selectedSortLabel={
+          sortBy === 'oldest'
+            ? 'รับเข้าเก่าสุดก่อน'
+            : sortBy === 'dormitory'
+            ? 'แยกตามหอพัก / ห้อง'
+            : sortBy === 'student_desc'
+            ? 'รหัสนักเรียน (มาก → น้อย)'
+            : 'รับเข้าล่าสุดก่อน'
+        }
+      />
     </div>
   );
 };
