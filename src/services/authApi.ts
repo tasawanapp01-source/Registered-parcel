@@ -1,5 +1,5 @@
 import { AppMenuKey, Member, MemberRole } from '../types/parcel';
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from './supabase';
+import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, checkSupabaseStatus } from './supabase';
 
 export type ServerAuthStatusKind =
   | 'success'
@@ -49,6 +49,10 @@ const SUPABASE_EDGE_AUTH_BASE = `${SUPABASE_URL.replace(/\/+$/, '')}/functions/v
 
 let preferSupabaseEdge = false;
 
+export function resetAuthApiFallback(): void {
+  preferSupabaseEdge = false;
+}
+
 function buildLocalAuthUrl(path: string): string {
   return path;
 }
@@ -67,15 +71,18 @@ async function fetchJsonWithTimeout<T>(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
+  const hasBody = options.body !== undefined && options.body !== null;
+  const headers: Record<string, string> = {
+    ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+    ...(extraHeaders || {}),
+    ...((options.headers as Record<string, string> | undefined) || {}),
+  };
+
   try {
     const res = await fetch(url, {
       ...options,
       signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(extraHeaders || {}),
-        ...(options.headers || {}),
-      },
+      headers,
     });
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
@@ -101,16 +108,12 @@ async function fetchAuthApi<T>(
   const edgeHeaders = { apikey: SUPABASE_PUBLISHABLE_KEY };
 
   if (!preferSupabaseEdge) {
-    try {
-      const localRes = await fetchJsonWithTimeout<T>(buildLocalAuthUrl(path), options, timeoutMs);
-      if (!localRes.isHtmlOrMissing && localRes.status !== 404) {
-        return { ...localRes, usedEdge: false };
-      }
-      // Static host (e.g., GitHub Pages) has no /api backend — switch automatically to Supabase Edge Function
-      preferSupabaseEdge = true;
-    } catch {
-      preferSupabaseEdge = true;
+    const localRes = await fetchJsonWithTimeout<T>(buildLocalAuthUrl(path), options, timeoutMs);
+    if (!localRes.isHtmlOrMissing && localRes.status !== 404) {
+      return { ...localRes, usedEdge: false };
     }
+    // Static host (e.g., GitHub Pages) returns HTML/404 for /api/* — switch automatically to Supabase Edge Function
+    preferSupabaseEdge = true;
   }
 
   const edgeRes = await fetchJsonWithTimeout<T>(
@@ -129,6 +132,9 @@ function isAbortOrTimeout(err: unknown): boolean {
   return msg.includes('timeout') || msg.includes('abort');
 }
 
+const EDGE_MISSING_MESSAGE =
+  'เชื่อมต่อฐานข้อมูล Supabase สำเร็จ แต่ยังไม่พบฟังก์ชัน auth-api สำหรับเข้าสู่ระบบ (เพิ่ม SUPABASE_ACCESS_TOKEN ใน GitHub Secrets แล้วสั่ง Run Workflow 1 ครั้ง)';
+
 export async function apiGetAuthStatus(): Promise<ServerAuthStatusResponse> {
   try {
     const res = await fetchAuthApi<ServerAuthStatusResponse>(
@@ -137,15 +143,30 @@ export async function apiGetAuthStatus(): Promise<ServerAuthStatusResponse> {
       10_000
     );
     if (res.edgeNotDeployed || res.isHtmlOrMissing || !res.data) {
+      const dbCheck = await checkSupabaseStatus().catch(() => null);
       return {
         ready: false,
-        dbStatus: 'error',
+        dbStatus: dbCheck?.schemaMissing ? 'schema_missing' : 'error',
         needsSetup: false,
-        message: 'ไม่พบฟังก์ชันยืนยันตัวตน auth-api บน Supabase (กรุณา Deploy supabase/functions/auth-api 1 ครั้ง)',
+        message:
+          dbCheck && !dbCheck.connectionFailed
+            ? EDGE_MISSING_MESSAGE
+            : 'ไม่พบฟังก์ชันยืนยันตัวตน auth-api บน Supabase (กรุณา Deploy supabase/functions/auth-api 1 ครั้ง)',
       };
     }
     return res.data;
   } catch (err) {
+    if (preferSupabaseEdge && !isAbortOrTimeout(err)) {
+      const dbCheck = await checkSupabaseStatus().catch(() => null);
+      if (dbCheck && !dbCheck.connectionFailed) {
+        return {
+          ready: false,
+          dbStatus: 'error',
+          needsSetup: false,
+          message: EDGE_MISSING_MESSAGE,
+        };
+      }
+    }
     return {
       ready: false,
       dbStatus: 'error',
@@ -218,6 +239,16 @@ export async function apiLogin(
 
   if (slowTimer) clearTimeout(slowTimer);
   const timedOut = isAbortOrTimeout(lastError);
+  if (!timedOut && preferSupabaseEdge) {
+    const dbCheck = await checkSupabaseStatus().catch(() => null);
+    if (dbCheck && !dbCheck.connectionFailed) {
+      return {
+        success: false,
+        status: 'server_unavailable',
+        message: EDGE_MISSING_MESSAGE,
+      };
+    }
+  }
   return {
     success: false,
     status: timedOut ? 'timeout' : 'network_error',

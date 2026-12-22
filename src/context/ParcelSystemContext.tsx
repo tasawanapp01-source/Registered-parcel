@@ -64,6 +64,7 @@ import {
   apiUpsertMember,
   apiDeleteMember,
   apiHashLegacyPasswords,
+  resetAuthApiFallback,
   ServerLoginResponse,
 } from '../services/authApi';
 
@@ -735,6 +736,7 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, []);
 
   const retryAuthConnection = useCallback(async () => {
+    resetAuthApiFallback();
     await Promise.all([checkServerAuthStatus(), loadMembersFast()]);
     void loadDataDirectlyFromSupabase(true);
   }, [checkServerAuthStatus, loadMembersFast, loadDataDirectlyFromSupabase]);

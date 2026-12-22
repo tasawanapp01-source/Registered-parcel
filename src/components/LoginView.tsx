@@ -287,10 +287,7 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
                   <span className="leading-relaxed font-medium block">{authDbMessage}</span>
                   {authDbMessage.includes('auth-api') && (
                     <span className="block text-[11px] text-amber-800/90 leading-relaxed">
-                      เพิ่ม <code className="font-mono font-semibold">SUPABASE_ACCESS_TOKEN</code>{' '}
-                      ใน GitHub Secrets แล้วสั่ง Run Workflow อีกครั้ง เพื่อให้ GitHub Deploy{' '}
-                      <code className="font-mono font-semibold">auth-api</code> ขึ้น Supabase อัตโนมัติ
-                      (การค้นหาพัสดุด้านล่างใช้งานได้ทันที)
+                      สามารถกดปุ่ม <strong className="font-semibold">ค้นหา &amp; ติดตามพัสดุ</strong> ด้านล่างเพื่อใช้งานได้ทันทีระหว่างรอ Deploy
                     </span>
                   )}
                 </div>
