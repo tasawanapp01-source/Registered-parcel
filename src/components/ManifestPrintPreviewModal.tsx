@@ -10,7 +10,6 @@ import {
   Filter,
   LayoutTemplate,
   SlidersHorizontal,
-  PenLine,
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
@@ -179,7 +178,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
   const [density, setDensity] = useState<RowDensity>('compact');
   const [fontSize, setFontSize] = useState<PrintFontSize>('normal');
   const [marginPreset, setMarginPreset] = useState<PrintMarginPreset>('narrow');
-  const [showSignatureFooter, setShowSignatureFooter] = useState<boolean>(true);
   const [showLayoutPanel, setShowLayoutPanel] = useState<boolean>(true);
   const [zoomLevel, setZoomLevel] = useState<number>(100);
   const [printDormitory, setPrintDormitory] = useState<string>(
@@ -351,14 +349,9 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
 
     const topBarEl = root.querySelector('[data-measure="top-bar"]') as HTMLElement | null;
     const theadEl = root.querySelector('[data-measure="thead"]') as HTMLElement | null;
-    const signFooterEl = root.querySelector('[data-measure="sign-footer"]') as HTMLElement | null;
 
     const topBarHeight = topBarEl ? topBarEl.getBoundingClientRect().height + 4 : 22;
     const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 30;
-    const signFooterHeight =
-      showSignatureFooter && signFooterEl
-        ? signFooterEl.getBoundingClientRect().height + 10
-        : 0;
 
     const nextMap: Record<string, PageChunk[]> = {};
 
@@ -396,12 +389,9 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
           ? 44
           : 38;
 
-        const isLastItem = idx === group.parcels.length - 1;
-        const extraFooterNeeded = isLastItem ? signFooterHeight : 0;
-
         if (
           currentParcels.length > 0 &&
-          currentHeight + rowHeight + extraFooterNeeded > availableBodyHeight
+          currentHeight + rowHeight > availableBodyHeight
         ) {
           chunks.push({
             parcels: currentParcels,
@@ -459,7 +449,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
     density,
     fontSize,
     marginPreset,
-    showSignatureFooter,
     manifestGroups,
     printableHeightPx,
     studentParcelSummaryMap,
@@ -520,7 +509,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
       pageNumber: pageIndexInGroup + 1,
       totalPages: totalPagesInGroup,
       isFirstPageOfGroup: pageIndexInGroup === 0,
-      isLastPageOfGroup: pageIndexInGroup === totalPagesInGroup - 1,
       pageKey: `${group.key}::page-${pageIndexInGroup + 1}`,
     }));
   });
@@ -903,57 +891,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
     );
   };
 
-  const renderSignatureFooter = (group: ManifestPrintGroup, measureAttr?: string) => {
-    const signedCount = group.parcels.filter((p) => p.status === 'ส่งมอบสำเร็จ').length;
-    const unsignedCount = group.parcels.length - signedCount;
-    const legalHoldCount = group.parcels.filter((p) => p.status === 'ติดนิติการ').length;
-
-    return (
-      <footer
-        data-measure={measureAttr}
-        className="mt-auto pt-2.5 border-t border-slate-400 shrink-0 break-inside-avoid print-sign-footer"
-      >
-        <div className="grid grid-cols-3 gap-3 text-[10px] text-slate-800">
-          <div className="text-center space-y-1">
-            <div className="font-bold text-slate-900">ผู้ส่งมอบพัสดุ (เจ้าหน้าที่ห้องพัสดุ)</div>
-            <div className="pt-5 border-b border-dotted border-slate-500 mx-3" />
-            <div className="text-[9px] text-slate-600">(...........................................)</div>
-            <div className="text-[9px] text-slate-500">วันที่ ....... / ....... / ...........</div>
-          </div>
-
-          <div className="text-center space-y-1">
-            <div className="font-bold text-slate-900">
-              ผู้รับมอบพัสดุ ({group.dormitory === 'ALL' ? 'ครูหอพัก/ตัวแทน' : group.theme.name})
-            </div>
-            <div className="pt-5 border-b border-dotted border-slate-500 mx-3" />
-            <div className="text-[9px] text-slate-600">(...........................................)</div>
-            <div className="text-[9px] text-slate-500">วันที่ ....... / ....... / ...........</div>
-          </div>
-
-          <div className="border border-slate-300 rounded-lg p-2 bg-slate-50 flex flex-col justify-center gap-0.5 text-left">
-            <div className="font-bold text-slate-900 text-[9.5px] border-b border-slate-300 pb-0.5 mb-0.5 truncate">
-              สรุปชุด: {group.dormitory === 'ALL' ? 'ทุกหอพักรวม' : group.theme.name}
-            </div>
-            <div className="flex justify-between text-[9.5px]">
-              <span>พัสดุทั้งหมด:</span>
-              <strong className="font-mono">{group.parcels.length} ชิ้น</strong>
-            </div>
-            <div className="flex justify-between text-[9.5px]">
-              <span>เซ็นแล้ว / รอเซ็น:</span>
-              <strong className="font-mono">{signedCount} / {unsignedCount}</strong>
-            </div>
-            {legalHoldCount > 0 && (
-              <div className="flex justify-between text-[9.5px] text-red-700 font-semibold">
-                <span>ติดนิติการ:</span>
-                <strong className="font-mono">{legalHoldCount} ชิ้น</strong>
-              </div>
-            )}
-          </div>
-        </div>
-      </footer>
-    );
-  };
-
   return createPortal(
     <div
       role="dialog"
@@ -1039,13 +976,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
           .print-page-number {
             color: #000000 !important;
             font-weight: 800 !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-
-          .print-sign-footer {
-            break-inside: avoid !important;
-            page-break-inside: avoid !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
           }
@@ -1232,8 +1162,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             )}
           </tbody>
         </table>
-
-        {manifestGroups[0] && renderSignatureFooter(manifestGroups[0], 'sign-footer')}
       </div>
 
       {/* แถบเครื่องมือควบคุมการพิมพ์ (Toolbar) - ซ่อนอัตโนมัติเมื่อพิมพ์ */}
@@ -1720,20 +1648,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
                       </button>
                     ))}
                   </div>
-
-                  {/* แสดงช่องลงนามท้ายชุด */}
-                  <button
-                    type="button"
-                    onClick={() => setShowSignatureFooter((v) => !v)}
-                    className={`px-2.5 py-1 rounded-lg border text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
-                      showSignatureFooter
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
-                        : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-                    }`}
-                  >
-                    <PenLine className="w-3 h-3" />
-                    <span>ช่องลงนามท้ายชุด: {showSignatureFooter ? 'แสดง' : 'ซ่อน'}</span>
-                  </button>
                 </div>
 
                 {/* ซูม */}
@@ -1820,7 +1734,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
               pageNumber,
               totalPages,
               isFirstPageOfGroup,
-              isLastPageOfGroup,
               pageKey,
             }) => {
               const colSpan = isLandscape ? 8 : 7;
@@ -1886,9 +1799,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
                       </tbody>
                     </table>
                   </div>
-
-                  {/* กล่องลงนามส่งมอบ-รับมอบท้ายชุดหอพัก (แสดงหน้าสุดท้ายของแต่ละหอพัก) */}
-                  {showSignatureFooter && isLastPageOfGroup && renderSignatureFooter(group)}
                 </section>
               );
             }
