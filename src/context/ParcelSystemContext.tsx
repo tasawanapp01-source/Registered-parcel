@@ -11,7 +11,6 @@ import {
   ALL_MENU_KEYS,
   DEFAULT_STAFF_MENU_KEYS,
   DEFAULT_TEACHER_MENU_KEYS,
-  INITIAL_MEMBERS,
   INITIAL_ROLE_PERMISSIONS,
   SupabaseWriteItem,
   SupabaseParcelSummary,
@@ -42,6 +41,9 @@ import {
 import {
   initializeDefaultSupabaseDataIfEmpty,
   fetchCloudDataFromSupabase,
+  fetchMembersFastFromSupabase,
+  normalizeUsernameForMatch,
+  normalizePasswordInput,
   saveBatchDirectlyToSupabase,
   findStudentInSupabaseFallback,
   findParcelInSupabaseFallback,
@@ -50,10 +52,22 @@ import {
   SupabaseConnectionDetails,
   isSupabaseTableMissingError,
   SUPABASE_SETUP_SQL,
-  sanitizeId,
   AUTO_CLOUD_EMAIL,
   AUTO_CLOUD_OWNER_ID,
 } from '../services/supabase';
+import {
+  apiGetAuthStatus,
+  apiLogin,
+  apiSetupInitialAdmin,
+  apiLogout,
+  apiListMembers,
+  apiUpsertMember,
+  apiDeleteMember,
+  apiHashLegacyPasswords,
+  ServerLoginResponse,
+} from '../services/authApi';
+
+export type AuthDbStatus = 'connecting' | 'ready' | 'slow' | 'error' | 'schema_missing';
 
 export interface NewParcelInput {
   trackingNumber: string;
@@ -76,7 +90,7 @@ export interface NewParcelInput {
 export interface UpsertMemberInput {
   memberId?: string;
   username: string;
-  password: string;
+  password?: string;
   fullName: string;
   role: MemberRole;
   allowedMenus: AppMenuKey[];
@@ -104,11 +118,32 @@ interface ParcelSystemContextValue {
   allowedMenusForCurrentMember: AppMenuKey[];
   canCurrentMemberEdit: boolean;
   canCurrentMemberDelete: boolean;
-  loginWithCredentials: (username: string, password: string) => { success: boolean; message: string };
+  authDbStatus: AuthDbStatus;
+  authDbMessage: string;
+  hasLoadedCloudMembers: boolean;
+  needsInitialAdminSetup: boolean;
+  legacyPasswordCount: number;
+  retryAuthConnection: () => Promise<void>;
+  loginWithCredentials: (
+    username: string,
+    password: string,
+    onStatusChange?: (status: 'checking' | 'slow' | 'retrying', attempt: number) => void
+  ) => Promise<ServerLoginResponse>;
+  setupInitialAdmin: (input: {
+    username: string;
+    password: string;
+    fullName: string;
+  }) => Promise<ServerLoginResponse>;
   loginWithGoogleAccount: () => Promise<{ success: boolean; message: string }>;
   logoutMember: () => void;
   upsertMember: (input: UpsertMemberInput) => Promise<Member>;
   deleteMember: (memberId: string) => Promise<void>;
+  refreshAdminMembers: () => Promise<void>;
+  upgradeLegacyPasswords: () => Promise<{
+    success: boolean;
+    upgradedCount: number;
+    message: string;
+  }>;
   updateRolePermission: (
     roleId: 'admin' | 'staff' | 'teacher' | 'user',
     allowedMenus: AppMenuKey[],
@@ -204,54 +239,11 @@ const AUTO_BOUND_USER = {
   isAnonymous: false,
 } as unknown as User;
 
-const LOGIN_SESSION_STORAGE_KEY = 'spms_login_session_v1';
 const ACTIVE_TAB_SESSION_STORAGE_KEY = 'spms_active_tab_v1';
 
-interface StoredLoginSession {
-  memberId: string;
-  memberSnapshot?: Omit<Member, 'password'>;
-  loggedInAt: string;
-}
-
-function readStoredLoginSession(): StoredLoginSession | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.sessionStorage.getItem(LOGIN_SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<StoredLoginSession>;
-    if (!parsed || typeof parsed.memberId !== 'string' || !parsed.memberId.trim()) {
-      return null;
-    }
-    return {
-      memberId: parsed.memberId.trim(),
-      memberSnapshot: parsed.memberSnapshot,
-      loggedInAt:
-        typeof parsed.loggedInAt === 'string' ? parsed.loggedInAt : new Date().toISOString(),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredLoginSession(member: Member): void {
+function clearActiveTabSession(): void {
   if (typeof window === 'undefined') return;
   try {
-    const { password: _omittedPassword, ...safeSnapshot } = member;
-    const payload: StoredLoginSession = {
-      memberId: member.memberId,
-      memberSnapshot: safeSnapshot,
-      loggedInAt: new Date().toISOString(),
-    };
-    window.sessionStorage.setItem(LOGIN_SESSION_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // ignore storage errors
-  }
-}
-
-function clearStoredLoginSession(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.sessionStorage.removeItem(LOGIN_SESSION_STORAGE_KEY);
     window.sessionStorage.removeItem(ACTIVE_TAB_SESSION_STORAGE_KEY);
   } catch {
     // ignore storage errors
@@ -268,23 +260,21 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // ข้อมูลทั้งหมดโหลดและบันทึกโดยตรงกับ Supabase (ไม่มีการจัดเก็บใน localStorage หรือฐานข้อมูลในเครื่อง)
   const [students, setStudents] = useState<Student[]>([]);
   const [parcels, setParcels] = useState<Parcel[]>([]);
-  const [members, setMembers] = useState<Member[]>(INITIAL_MEMBERS);
+  const [members, setMembers] = useState<Member[]>([]);
   const [rolePermissions, setRolePermissions] = useState<RolePermission[]>(INITIAL_ROLE_PERMISSIONS);
   const [parcelRateLimitConfig, setParcelRateLimitConfig] = useState<ParcelRateLimitConfig>(
     DEFAULT_PARCEL_RATE_LIMIT_CONFIG
   );
 
-  // จดจำสถานะการล็อกอินไว้ใน sessionStorage (คงอยู่เมื่อรีเฟรชหน้า และล้างอัตโนมัติเมื่อออกจากระบบหรือปิดหน้าเว็บเบราว์เซอร์)
-  const [initialSession] = useState<StoredLoginSession | null>(() => readStoredLoginSession());
-  const [currentMemberId, setCurrentMemberId] = useState<string | null>(
-    () => initialSession?.memberId ?? null
-  );
-  const [sessionMemberSnapshot, setSessionMemberSnapshot] = useState<Member | null>(() =>
-    initialSession?.memberSnapshot
-      ? { ...initialSession.memberSnapshot, password: '' }
-      : null
-  );
+  // เก็บ Session Token ไว้ในหน่วยความจำ (React State/Ref) เท่านั้น ไม่บันทึกลง localStorage/sessionStorage
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [currentMemberId, setCurrentMemberId] = useState<string | null>(null);
+  const [sessionMemberSnapshot, setSessionMemberSnapshot] = useState<Member | null>(null);
   const [hasLoadedCloudMembers, setHasLoadedCloudMembers] = useState<boolean>(false);
+  const [needsInitialAdminSetup, setNeedsInitialAdminSetup] = useState<boolean>(false);
+  const [legacyPasswordCount, setLegacyPasswordCount] = useState<number>(0);
+  const [authDbStatus, setAuthDbStatus] = useState<AuthDbStatus>('connecting');
+  const [authDbMessage, setAuthDbMessage] = useState<string>('กำลังเชื่อมต่อเซิร์ฟเวอร์ยืนยันตัวตน...');
 
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [supabaseSchemaMissing, setSupabaseSchemaMissing] = useState<boolean>(false);
@@ -322,6 +312,7 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
   const studentsRef = useRef<Student[]>(students);
   const parcelsRef = useRef<Parcel[]>(parcels);
   const membersRef = useRef<Member[]>(members);
+  const authTokenRef = useRef<string | null>(authToken);
   const currentMemberIdRef = useRef<string | null>(currentMemberId);
   const rolePermissionsRef = useRef<RolePermission[]>(rolePermissions);
   const rateLimitRef = useRef<ParcelRateLimitConfig>(parcelRateLimitConfig);
@@ -335,6 +326,9 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
   useEffect(() => {
     membersRef.current = members;
   }, [members]);
+  useEffect(() => {
+    authTokenRef.current = authToken;
+  }, [authToken]);
   useEffect(() => {
     currentMemberIdRef.current = currentMemberId;
   }, [currentMemberId]);
@@ -587,14 +581,28 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const sortedParcels = [...data.parcels].sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
-      const loadedMembers = data.members.length > 0 ? data.members : INITIAL_MEMBERS;
+      const loadedMembers = data.members;
       const loadedRoles =
         data.rolePermissions.length > 0 ? data.rolePermissions : INITIAL_ROLE_PERMISSIONS;
       const loadedRateConfig = data.rateLimitConfig || DEFAULT_PARCEL_RATE_LIMIT_CONFIG;
 
       setStudents(sortedStudents);
       setParcels(sortedParcels);
-      setMembers(loadedMembers);
+      setMembers((prev) => {
+        if (loadedMembers.length === 0) return prev;
+        // รักษาค่า hasHashedPassword ที่โหลดจากเซิร์ฟเวอร์ผู้ดูแลระบบไว้
+        const hashStatusById = new Map<string, boolean | undefined>();
+        for (const m of prev) {
+          if (m.hasHashedPassword !== undefined) {
+            hashStatusById.set(m.memberId, m.hasHashedPassword);
+          }
+        }
+        return loadedMembers.map((m) => ({
+          ...m,
+          password: '',
+          hasHashedPassword: hashStatusById.get(m.memberId) ?? m.hasHashedPassword,
+        }));
+      });
       setHasLoadedCloudMembers(true);
       setRolePermissions(loadedRoles);
       setParcelRateLimitConfig(loadedRateConfig);
@@ -633,18 +641,120 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, [firebaseAuthUser?.uid, showToast]);
 
-  // โหลดข้อมูลจาก Supabase โดยตรงทันทีเมื่อเปิดแอป
+  // ตรวจสอบสถานะเซิร์ฟเวอร์ยืนยันตัวตน (scrypt/session API)
+  const checkServerAuthStatus = useCallback(async () => {
+    setAuthDbStatus('connecting');
+    setAuthDbMessage('กำลังเชื่อมต่อเซิร์ฟเวอร์ยืนยันตัวตน...');
+    const slowTimer = setTimeout(() => {
+      setAuthDbStatus((prev) => (prev === 'connecting' ? 'slow' : prev));
+      setAuthDbMessage((prev) =>
+        prev === 'กำลังเชื่อมต่อเซิร์ฟเวอร์ยืนยันตัวตน...'
+          ? 'การเชื่อมต่อฐานข้อมูลใช้เวลานานกว่าปกติ กำลังรอการตอบกลับ...'
+          : prev
+      );
+    }, 2_200);
+
+    try {
+      const status = await apiGetAuthStatus();
+      clearTimeout(slowTimer);
+      setNeedsInitialAdminSetup(Boolean(status.needsSetup));
+
+      if (status.dbStatus === 'schema_missing') {
+        setAuthDbStatus('schema_missing');
+        setAuthDbMessage(status.message || 'ยังไม่ได้สร้างตารางสมาชิกในฐานข้อมูล (กรุณารัน setup.sql)');
+        setSupabaseSchemaMissing(true);
+        supabaseSchemaMissingRef.current = true;
+        setSupabaseConnectionStatus('schema_missing');
+        supabaseConnectionStatusRef.current = 'schema_missing';
+        return;
+      }
+
+      if (!status.ready || status.dbStatus === 'error') {
+        setAuthDbStatus('error');
+        setAuthDbMessage(
+          status.message || 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ยืนยันตัวตนได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง'
+        );
+        return;
+      }
+
+      setAuthDbStatus('ready');
+      setAuthDbMessage(status.message || 'เชื่อมต่อฐานข้อมูลพร้อมใช้งาน');
+      setSupabaseSchemaMissing(false);
+      supabaseSchemaMissingRef.current = false;
+      setSupabaseConnectionStatus('connected');
+      supabaseConnectionStatusRef.current = 'connected';
+    } catch {
+      clearTimeout(slowTimer);
+      setAuthDbStatus('error');
+      setAuthDbMessage('ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ยืนยันตัวตนได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง');
+    }
+  }, []);
+
+  // โหลดข้อมูลสมาชิกแบบปลอดภัย (ไม่ดึงรหัสผ่าน) และสิทธิ์การใช้งานสำหรับแสดงผลชื่อผู้บันทึกพัสดุ
+  const loadMembersFast = useCallback(async () => {
+    try {
+      const res = await fetchMembersFastFromSupabase({
+        timeoutMs: 8_000,
+        maxRetries: 2,
+      });
+
+      if (res.schemaMissing) {
+        setSupabaseSchemaMissing(true);
+        supabaseSchemaMissingRef.current = true;
+        setSupabaseConnectionStatus('schema_missing');
+        supabaseConnectionStatusRef.current = 'schema_missing';
+        return;
+      }
+
+      if (res.connectionFailed) {
+        return;
+      }
+
+      if (res.members.length > 0) {
+        setMembers((prev) => {
+          const hashStatusById = new Map<string, boolean | undefined>();
+          for (const m of prev) {
+            if (m.hasHashedPassword !== undefined) {
+              hashStatusById.set(m.memberId, m.hasHashedPassword);
+            }
+          }
+          return res.members.map((m) => ({
+            ...m,
+            password: '',
+            hasHashedPassword: hashStatusById.get(m.memberId) ?? m.hasHashedPassword,
+          }));
+        });
+      }
+      if (res.rolePermissions.length > 0) {
+        setRolePermissions(res.rolePermissions);
+      }
+      setHasLoadedCloudMembers(true);
+    } catch {
+      // handled gracefully by server status check
+    }
+  }, []);
+
+  const retryAuthConnection = useCallback(async () => {
+    await Promise.all([checkServerAuthStatus(), loadMembersFast()]);
+    void loadDataDirectlyFromSupabase(true);
+  }, [checkServerAuthStatus, loadMembersFast, loadDataDirectlyFromSupabase]);
+
+  // โหลดสถานะระบบยืนยันตัวตนและข้อมูลจาก Supabase แบบขนานทันทีเมื่อเปิดแอป
   useEffect(() => {
     if (hasBootstrappedRef.current) return;
     hasBootstrappedRef.current = true;
 
     const bootstrapFromSupabase = async () => {
-      await loadDataDirectlyFromSupabase(false);
+      await Promise.all([
+        checkServerAuthStatus(),
+        loadMembersFast(),
+        loadDataDirectlyFromSupabase(true),
+      ]);
       void checkSupabaseDetailedStatus().then((details) => setSupabaseConnectionDetails(details));
     };
 
     void bootstrapFromSupabase();
-  }, [loadDataDirectlyFromSupabase]);
+  }, [checkServerAuthStatus, loadMembersFast, loadDataDirectlyFromSupabase]);
 
   // ซิงก์ข้อมูลล่าสุดจาก Supabase อัตโนมัติเมื่อหน้าต่างกลับมาโฟกัส (เว้นระยะอย่างน้อย 15 วินาที)
   useEffect(() => {
@@ -1678,19 +1788,31 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
     await bulkDeleteStudents(allCodes, 'ทั้งหมดในระบบ');
   }, [bulkDeleteStudents, showToast]);
 
+  const refreshAdminMembers = useCallback(
+    async (tokenOverride?: string): Promise<void> => {
+      const token = tokenOverride ?? authTokenRef.current;
+      if (!token) return;
+      const res = await apiListMembers(token);
+      if (!res.success) return;
+      setMembers(res.members);
+      setLegacyPasswordCount(res.legacyCount);
+      setHasLoadedCloudMembers(true);
+    },
+    []
+  );
+
   const upsertMember = useCallback(
     async (input: UpsertMemberInput): Promise<Member> => {
+      const token = authTokenRef.current;
+      if (!token) {
+        const msg = 'กรุณาเข้าสู่ระบบใหม่อีกครั้งก่อนจัดการข้อมูลสมาชิก';
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+
       const isExisting = Boolean(
         input.memberId && membersRef.current.some((m) => m.memberId === input.memberId)
       );
-      const existingMember = isExisting
-        ? membersRef.current.find((m) => m.memberId === input.memberId)
-        : undefined;
-      const generatedId =
-        input.memberId && input.memberId.trim()
-          ? sanitizeId(input.memberId.trim(), 64)
-          : sanitizeId(`mem_${Date.now()}_${Math.floor(Math.random() * 1000)}`, 64);
-
       const safeRole: MemberRole =
         input.role === 'ผู้ดูแลระบบ'
           ? 'ผู้ดูแลระบบ'
@@ -1711,98 +1833,133 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
         cleanAllowedMenus.push('members');
       }
 
-      const defaultCanEdit = safeRole === 'ผู้ดูแลระบบ' ? true : safeRole === 'ครู' ? false : true;
-      const defaultCanDelete = safeRole === 'ผู้ดูแลระบบ';
-      const isoNow = new Date().toISOString();
+      const cleanUsername = String(input.username ?? '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/\u00A0/g, ' ')
+        .normalize('NFC')
+        .trim()
+        .slice(0, 80);
+      const rawPass = input.password !== undefined ? normalizePasswordInput(input.password).slice(0, 100) : undefined;
 
-      const memberObj: Member = {
-        memberId: generatedId,
-        username: input.username.trim().slice(0, 80),
-        password: input.password.trim().slice(0, 100),
+      const res = await apiUpsertMember(token, {
+        memberId: input.memberId?.trim() || undefined,
+        username: cleanUsername,
+        password: rawPass !== undefined && rawPass.length > 0 ? rawPass : undefined,
         fullName: input.fullName.trim().slice(0, 150),
         role: safeRole,
         allowedMenus: cleanAllowedMenus,
         useCustomMenus: Boolean(input.useCustomMenus),
-        canEdit: input.canEdit !== undefined ? Boolean(input.canEdit) : defaultCanEdit,
-        canDelete: input.canDelete !== undefined ? Boolean(input.canDelete) : defaultCanDelete,
+        canEdit: input.canEdit,
+        canDelete: input.canDelete,
         active: input.active !== false,
-        ownerId: AUTO_CLOUD_OWNER_ID,
-        createdAt: existingMember ? existingMember.createdAt : isoNow,
-        updatedAt: isoNow,
-      };
+      });
 
-      const nextMembers = [
-        ...membersRef.current.filter((m) => m.memberId !== generatedId),
-        memberObj,
-      ];
-
-      const writeRes = await commitWritesDirectlyToSupabase([
-        {
-          id: `members:${generatedId}:${Date.now()}`,
-          collection: 'members',
-          docId: generatedId,
-          action: 'upsert',
-          data: memberObj,
-        },
-      ]);
-
-      if (writeRes.mode === 'supabase_direct') {
-        setMembers(nextMembers);
-        showToast(
-          `${isExisting ? 'แก้ไขข้อมูล' : 'เพิ่ม'}สมาชิก "${memberObj.fullName}" (${memberObj.role}) ลง Supabase โดยตรงสำเร็จ`,
-          'success'
-        );
-      } else {
-        showToast(
-          `บันทึกสมาชิก "${memberObj.fullName}" ลง Supabase ไม่สำเร็จ: ${writeRes.errorMessage || 'กรุณาตรวจสอบการเชื่อมต่อ'}`,
-          'error'
-        );
+      if (!res.success || !res.member) {
+        const errMsg =
+          res.message || `บันทึกสมาชิก "${input.fullName}" ไม่สำเร็จ กรุณาตรวจสอบสิทธิ์และการเชื่อมต่อ`;
+        showToast(errMsg, 'error');
+        throw new Error(errMsg);
       }
-      return memberObj;
+
+      const savedMember = res.member;
+      setMembers((prev) => {
+        const next = [
+          ...prev.filter((m) => m.memberId !== savedMember.memberId),
+          savedMember,
+        ];
+        const legacy = next.filter((m) => m.hasHashedPassword === false).length;
+        setLegacyPasswordCount(legacy);
+        return next;
+      });
+      if (currentMemberIdRef.current === savedMember.memberId) {
+        setSessionMemberSnapshot({ ...savedMember, password: '' });
+      }
+      showToast(
+        `${isExisting ? 'แก้ไขข้อมูล' : 'เพิ่ม'}สมาชิก "${savedMember.fullName}" (${savedMember.role}) สำเร็จ (เข้ารหัสรหัสผ่านฝั่งเซิร์ฟเวอร์เรียบร้อย)`,
+        'success'
+      );
+      return savedMember;
     },
-    [commitWritesDirectlyToSupabase, showToast]
+    [showToast]
   );
 
   const deleteMember = useCallback(
     async (memberId: string): Promise<void> => {
-      const target = membersRef.current.find((m) => m.memberId === memberId);
-      if (!target) return;
-
-      const remainingAdmins = membersRef.current.filter(
-        (m) => m.memberId !== memberId && m.role === 'ผู้ดูแลระบบ' && m.active
-      );
-      if (target.role === 'ผู้ดูแลระบบ' && remainingAdmins.length === 0) {
-        showToast('ไม่สามารถลบผู้ดูแลระบบคนสุดท้ายของระบบได้', 'error');
+      const token = authTokenRef.current;
+      if (!token) {
+        showToast('กรุณาเข้าสู่ระบบใหม่อีกครั้งก่อนลบข้อมูลสมาชิก', 'error');
         return;
       }
 
-      const nextMembers = membersRef.current.filter((m) => m.memberId !== memberId);
-      const writeRes = await commitWritesDirectlyToSupabase([
-        {
-          id: `members:${memberId}:${Date.now()}`,
-          collection: 'members',
-          docId: memberId,
-          action: 'delete',
-        },
-      ]);
+      const target = membersRef.current.find((m) => m.memberId === memberId);
+      if (!target) return;
 
-      if (writeRes.mode === 'supabase_direct') {
-        setMembers(nextMembers);
-        if (currentMemberId === memberId) {
-          setCurrentMemberId(null);
-          setSessionMemberSnapshot(null);
-          clearStoredLoginSession();
-        }
-        showToast(`ลบสมาชิก "${target.fullName}" ออกจาก Supabase โดยตรงแล้ว`, 'info');
-      } else {
+      const res = await apiDeleteMember(token, memberId);
+      if (!res.success) {
         showToast(
-          `ลบสมาชิก "${target.fullName}" ออกจาก Supabase ไม่สำเร็จ: ${writeRes.errorMessage || 'กรุณาตรวจสอบการเชื่อมต่อ'}`,
+          res.message || `ลบสมาชิก "${target.fullName}" ไม่สำเร็จ`,
           'error'
         );
+        return;
       }
+
+      setMembers((prev) => {
+        const next = prev.filter((m) => m.memberId !== memberId);
+        setLegacyPasswordCount(next.filter((m) => m.hasHashedPassword === false).length);
+        return next;
+      });
+      if (currentMemberIdRef.current === memberId) {
+        setAuthToken(null);
+        authTokenRef.current = null;
+        setCurrentMemberId(null);
+        setSessionMemberSnapshot(null);
+        setLegacyPasswordCount(0);
+        clearActiveTabSession();
+      }
+      showToast(`ลบสมาชิก "${target.fullName}" เรียบร้อยแล้ว`, 'info');
     },
-    [currentMemberId, commitWritesDirectlyToSupabase, showToast]
+    [showToast]
   );
+
+  const upgradeLegacyPasswords = useCallback(async (): Promise<{
+    success: boolean;
+    upgradedCount: number;
+    message: string;
+  }> => {
+    const token = authTokenRef.current;
+    if (!token) {
+      const message = 'กรุณาเข้าสู่ระบบใหม่อีกครั้ง';
+      showToast(message, 'error');
+      return { success: false, upgradedCount: 0, message };
+    }
+
+    const res = await apiHashLegacyPasswords(token);
+    if (!res.success) {
+      showToast(res.message || 'ไม่สามารถเข้ารหัสรหัสผ่านเดิมได้', 'error');
+      return {
+        success: false,
+        upgradedCount: 0,
+        message: res.message || 'ไม่สามารถเข้ารหัสรหัสผ่านเดิมได้',
+      };
+    }
+
+    if (res.members) {
+      setMembers(res.members);
+      setLegacyPasswordCount(res.members.filter((m) => m.hasHashedPassword === false).length);
+    } else {
+      await refreshAdminMembers(token);
+    }
+
+    showToast(
+      res.message || `เข้ารหัสรหัสผ่านเดิมทั้งหมดสำเร็จ (${res.upgradedCount} บัญชี)`,
+      'success'
+    );
+    return {
+      success: true,
+      upgradedCount: res.upgradedCount,
+      message: res.message || `เข้ารหัสรหัสผ่านสำเร็จ ${res.upgradedCount} บัญชี`,
+    };
+  }, [refreshAdminMembers, showToast]);
 
   const updateRolePermission = useCallback(
     async (
@@ -1891,39 +2048,41 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
   );
 
   const currentMember = useMemo<Member | null>(() => {
-    if (!currentMemberId) return null;
+    if (!currentMemberId || !authToken) return null;
     const found = members.find((m) => m.memberId === currentMemberId);
     if (found) {
       return found.active ? found : null;
     }
-    if (
-      !hasLoadedCloudMembers &&
-      sessionMemberSnapshot &&
-      sessionMemberSnapshot.memberId === currentMemberId
-    ) {
+    if (sessionMemberSnapshot && sessionMemberSnapshot.memberId === currentMemberId) {
       return sessionMemberSnapshot.active ? sessionMemberSnapshot : null;
     }
     return null;
-  }, [currentMemberId, members, hasLoadedCloudMembers, sessionMemberSnapshot]);
+  }, [currentMemberId, authToken, members, sessionMemberSnapshot]);
 
-  // ซิงก์ข้อมูลสมาชิกที่ล็อกอินกับ sessionStorage และตรวจสอบสถานะล่าสุดหลังโหลดจากฐานข้อมูล
+  // ตรวจสอบสถานะล่าสุดของสมาชิกที่ล็อกอินอยู่ (หากถูกปิดใช้งานหรือถูกลบ ให้ล้าง session ในหน่วยความจำทันที)
   useEffect(() => {
-    if (!currentMemberId) return;
+    if (!currentMemberId || !authToken) return;
     const found = members.find((m) => m.memberId === currentMemberId);
     if (found) {
       if (!found.active) {
+        void apiLogout(authToken);
+        setAuthToken(null);
+        authTokenRef.current = null;
         setCurrentMemberId(null);
         setSessionMemberSnapshot(null);
-        clearStoredLoginSession();
-      } else {
-        writeStoredLoginSession(found);
+        setLegacyPasswordCount(0);
+        clearActiveTabSession();
       }
     } else if (hasLoadedCloudMembers) {
+      void apiLogout(authToken);
+      setAuthToken(null);
+      authTokenRef.current = null;
       setCurrentMemberId(null);
       setSessionMemberSnapshot(null);
-      clearStoredLoginSession();
+      setLegacyPasswordCount(0);
+      clearActiveTabSession();
     }
-  }, [currentMemberId, members, hasLoadedCloudMembers]);
+  }, [currentMemberId, authToken, members, hasLoadedCloudMembers]);
 
   const allowedMenusForCurrentMember = useMemo<AppMenuKey[]>(() => {
     if (!currentMember) return [];
@@ -1955,82 +2114,149 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return false;
   }, [currentMember, rolePermissions]);
 
-  const loginWithCredentials = useCallback(
-    (usernameInput: string, passwordInput: string): { success: boolean; message: string } => {
-      const cleanUser = usernameInput.trim().toLowerCase();
-      const cleanPass = passwordInput.trim();
-
-      if (!cleanUser || !cleanPass) {
-        return { success: false, message: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่านให้ครบถ้วน' };
-      }
-
-      const matched = members.find(
-        (m) => m.username.trim().toLowerCase() === cleanUser && m.password === cleanPass
-      );
-
-      if (!matched) {
-        return { success: false, message: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
-      }
-
-      if (!matched.active) {
-        return { success: false, message: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ' };
-      }
-
+  const applyAuthenticatedSession = useCallback(
+    (matched: Member, token: string, passwordUpgraded?: boolean) => {
+      setAuthToken(token);
+      authTokenRef.current = token;
+      setNeedsInitialAdminSetup(false);
+      setMembers((prev) => {
+        const exists = prev.some((m) => m.memberId === matched.memberId);
+        if (exists) {
+          return prev.map((m) => (m.memberId === matched.memberId ? matched : m));
+        }
+        return [...prev, matched];
+      });
+      setHasLoadedCloudMembers(true);
       setCurrentMemberId(matched.memberId);
       setSessionMemberSnapshot({ ...matched, password: '' });
-      writeStoredLoginSession(matched);
-      showToast(`เข้าสู่ระบบสำเร็จ: ${matched.fullName} (${matched.role})`, 'success');
-      return { success: true, message: 'เข้าสู่ระบบสำเร็จ' };
+
+      showToast(
+        passwordUpgraded
+          ? `เข้าสู่ระบบสำเร็จ: ${matched.fullName} (อัปเกรดรหัสผ่านเป็นแบบเข้ารหัสฝั่งเซิร์ฟเวอร์แล้ว)`
+          : `เข้าสู่ระบบสำเร็จ: ${matched.fullName} (${matched.role})`,
+        'success'
+      );
+
+      if (matched.role === 'ผู้ดูแลระบบ') {
+        void refreshAdminMembers(token);
+      }
+
+      if (supabaseConnectionStatusRef.current !== 'connected' || lastRefreshTimeRef.current === 0) {
+        void loadDataDirectlyFromSupabase(true);
+      }
     },
-    [members, showToast]
+    [showToast, refreshAdminMembers, loadDataDirectlyFromSupabase]
+  );
+
+  const loginWithCredentials = useCallback(
+    async (
+      usernameInput: string,
+      passwordInput: string,
+      onStatusChange?: (status: 'checking' | 'slow' | 'retrying', attempt: number) => void
+    ): Promise<ServerLoginResponse> => {
+      const normalizedUser = normalizeUsernameForMatch(usernameInput);
+      const normalizedPass = normalizePasswordInput(passwordInput);
+
+      if (!normalizedUser || !normalizedPass.trim()) {
+        return {
+          success: false,
+          status: 'validation_error',
+          message: 'กรุณากรอกชื่อผู้ใช้งาน (Username) และรหัสผ่าน (Password) ให้ครบถ้วน',
+        };
+      }
+
+      // ตรวจสอบสิทธิ์ผ่านเซิร์ฟเวอร์ด้วย scrypt + rate limiting เท่านั้น (ไม่ fallback ไปเช็ค plaintext ที่เบราว์เซอร์)
+      const result = await apiLogin(usernameInput, passwordInput, (status, attempt) => {
+        onStatusChange?.(status, attempt);
+        if (status === 'slow' || status === 'retrying') {
+          setAuthDbStatus('slow');
+          setAuthDbMessage(
+            status === 'retrying'
+              ? `กำลังเชื่อมต่อเซิร์ฟเวอร์ใหม่อัตโนมัติ (ครั้งที่ ${attempt}/2)...`
+              : 'เซิร์ฟเวอร์และฐานข้อมูลกำลังตอบสนองช้า กรุณารอสักครู่...'
+          );
+        }
+      });
+
+      if (result.status === 'schema_missing') {
+        setAuthDbStatus('schema_missing');
+        setAuthDbMessage(result.message);
+        setSupabaseSchemaMissing(true);
+        supabaseSchemaMissingRef.current = true;
+        setSupabaseConnectionStatus('schema_missing');
+        supabaseConnectionStatusRef.current = 'schema_missing';
+        return result;
+      }
+
+      if (
+        result.status === 'timeout' ||
+        result.status === 'network_error' ||
+        result.status === 'server_unavailable'
+      ) {
+        setAuthDbStatus('error');
+        setAuthDbMessage(result.message);
+        if (result.status !== 'server_unavailable') {
+          setSupabaseConnectionStatus('disconnected');
+          supabaseConnectionStatusRef.current = 'disconnected';
+        }
+        return result;
+      }
+
+      setAuthDbStatus('ready');
+      setAuthDbMessage('เชื่อมต่อฐานข้อมูลพร้อมใช้งาน');
+      setSupabaseSchemaMissing(false);
+      supabaseSchemaMissingRef.current = false;
+      setSupabaseConnectionStatus('connected');
+      supabaseConnectionStatusRef.current = 'connected';
+
+      if (!result.success || !result.member || !result.token) {
+        return result;
+      }
+
+      applyAuthenticatedSession(result.member, result.token, result.passwordUpgraded);
+      return result;
+    },
+    [applyAuthenticatedSession]
+  );
+
+  const setupInitialAdmin = useCallback(
+    async (input: {
+      username: string;
+      password: string;
+      fullName: string;
+    }): Promise<ServerLoginResponse> => {
+      const result = await apiSetupInitialAdmin(input);
+      if (result.success && result.member && result.token) {
+        applyAuthenticatedSession(result.member, result.token, false);
+        setAuthDbStatus('ready');
+        setAuthDbMessage('สร้างบัญชีผู้ดูแลระบบเริ่มต้นเรียบร้อยแล้ว');
+      } else if (result.status === 'setup_locked') {
+        setNeedsInitialAdminSetup(false);
+      }
+      return result;
+    },
+    [applyAuthenticatedSession]
   );
 
   const loginWithGoogleAccount = useCallback(async (): Promise<{
     success: boolean;
     message: string;
   }> => {
-    try {
-      const loggedInUser = await signInWithGooglePopup();
-      const emailLower = (loggedInUser.email || '').trim().toLowerCase();
-      const matched = members.find(
-        (m) =>
-          m.username.trim().toLowerCase() === emailLower ||
-          (emailLower === AUTO_CLOUD_EMAIL.toLowerCase() && m.role === 'ผู้ดูแลระบบ')
-      );
-
-      if (matched) {
-        if (!matched.active) {
-          return { success: false, message: 'บัญชีนี้ถูกปิดการใช้งาน' };
-        }
-        setCurrentMemberId(matched.memberId);
-        setSessionMemberSnapshot({ ...matched, password: '' });
-        writeStoredLoginSession(matched);
-        showToast(`เข้าสู่ระบบด้วย Google สำเร็จ: ${matched.fullName} (${matched.role})`, 'success');
-        return { success: true, message: 'เข้าสู่ระบบสำเร็จ' };
-      }
-
-      const fallbackAdmin = members.find((m) => m.role === 'ผู้ดูแลระบบ' && m.active) || members[0];
-      if (fallbackAdmin) {
-        setCurrentMemberId(fallbackAdmin.memberId);
-        setSessionMemberSnapshot({ ...fallbackAdmin, password: '' });
-        writeStoredLoginSession(fallbackAdmin);
-        showToast(
-          `เข้าสู่ระบบสำเร็จภายใต้ ${loggedInUser.email || AUTO_CLOUD_EMAIL} (${fallbackAdmin.role})`,
-          'success'
-        );
-        return { success: true, message: 'เข้าสู่ระบบสำเร็จ' };
-      }
-
-      return { success: false, message: 'ไม่พบบัญชีสมาชิกที่ผูกกับอีเมลนี้' };
-    } catch {
-      return { success: false, message: 'ยกเลิกหรือเกิดข้อผิดพลาดในการเข้าสู่ระบบด้วย Google' };
-    }
-  }, [members, showToast]);
+    return {
+      success: false,
+      message: 'กรุณาเข้าสู่ระบบด้วยชื่อผู้ใช้งานและรหัสผ่านเพื่อรับเซสชันที่ยืนยันจากเซิร์ฟเวอร์',
+    };
+  }, []);
 
   const logoutMember = useCallback(() => {
+    const token = authTokenRef.current;
+    setAuthToken(null);
+    authTokenRef.current = null;
     setCurrentMemberId(null);
     setSessionMemberSnapshot(null);
-    clearStoredLoginSession();
+    setLegacyPasswordCount(0);
+    clearActiveTabSession();
+    void apiLogout(token);
     void signOutFirebaseUser().catch(() => {});
     showToast('ออกจากระบบเรียบร้อยแล้ว', 'info');
   }, [showToast]);
@@ -2175,7 +2401,6 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
       let legacyStudents: Student[] = [];
       let legacyParcels: Parcel[] = [];
-      let legacyMembers: Member[] = [];
       let legacyRolePerms: RolePermission[] = [];
       let legacyRateConfig: ParcelRateLimitConfig | null = null;
       let firestoreReadOk = false;
@@ -2189,7 +2414,6 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
           firestoreReadOk = true;
           legacyStudents = legacy.students;
           legacyParcels = legacy.parcels;
-          legacyMembers = legacy.members;
           legacyRolePerms = legacy.rolePermissions;
           legacyRateConfig = legacy.rateLimitConfig;
         }
@@ -2199,7 +2423,6 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
       const studentMapMerged = new Map<string, Student>();
       const parcelMapMerged = new Map<string, Parcel>();
-      const memberMapMerged = new Map<string, Member>();
       const rolePermMapMerged = new Map<string, RolePermission>();
 
       const addStudent = (s: Student) => {
@@ -2212,30 +2435,24 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
         if (!key) return;
         parcelMapMerged.set(key, { ...p, id: key, trackingNumber: key, ownerId: AUTO_CLOUD_OWNER_ID });
       };
-      const addMember = (m: Member) => {
-        if (!m.memberId) return;
-        memberMapMerged.set(m.memberId, { ...m, ownerId: AUTO_CLOUD_OWNER_ID });
-      };
       const addRolePerm = (rp: RolePermission) => {
         if (!rp.roleId) return;
         rolePermMapMerged.set(rp.roleId, { ...rp, ownerId: AUTO_CLOUD_OWNER_ID });
       };
 
-      INITIAL_MEMBERS.forEach(addMember);
       INITIAL_ROLE_PERMISSIONS.forEach(addRolePerm);
 
       legacyStudents.forEach(addStudent);
       legacyParcels.forEach(addParcel);
-      legacyMembers.forEach(addMember);
       legacyRolePerms.forEach(addRolePerm);
 
       studentsRef.current.forEach(addStudent);
       parcelsRef.current.forEach(addParcel);
-      membersRef.current.forEach(addMember);
       rolePermissionsRef.current.forEach(addRolePerm);
 
       await initializeDefaultSupabaseDataIfEmpty(AUTO_CLOUD_OWNER_ID);
 
+      // ไม่รวมตาราง members ในการ migrate ฝั่ง Client เพื่อไม่ให้เขียนทับรหัสผ่านที่เข้ารหัสบนเซิร์ฟเวอร์
       const migrationItems: SupabaseWriteItem[] = [
         ...Array.from(rolePermMapMerged.values()).map((rp) => ({
           id: `migrate:role_permissions:${rp.roleId}:${Date.now()}`,
@@ -2243,13 +2460,6 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
           docId: rp.roleId,
           action: 'upsert' as const,
           data: rp,
-        })),
-        ...Array.from(memberMapMerged.values()).map((m) => ({
-          id: `migrate:members:${m.memberId}:${Date.now()}`,
-          collection: 'members' as const,
-          docId: m.memberId,
-          action: 'upsert' as const,
-          data: m,
         })),
         ...Array.from(studentMapMerged.values()).map((st) => ({
           id: `migrate:students:${st.studentCode}:${Date.now()}`,
@@ -2501,11 +2711,20 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
       allowedMenusForCurrentMember,
       canCurrentMemberEdit,
       canCurrentMemberDelete,
+      authDbStatus,
+      authDbMessage,
+      hasLoadedCloudMembers,
+      needsInitialAdminSetup,
+      legacyPasswordCount,
+      retryAuthConnection,
       loginWithCredentials,
+      setupInitialAdmin,
       loginWithGoogleAccount,
       logoutMember,
       upsertMember,
       deleteMember,
+      refreshAdminMembers,
+      upgradeLegacyPasswords,
       updateRolePermission,
       getEffectiveMemberMenus,
       students,
@@ -2574,11 +2793,20 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
       allowedMenusForCurrentMember,
       canCurrentMemberEdit,
       canCurrentMemberDelete,
+      authDbStatus,
+      authDbMessage,
+      hasLoadedCloudMembers,
+      needsInitialAdminSetup,
+      legacyPasswordCount,
+      retryAuthConnection,
       loginWithCredentials,
+      setupInitialAdmin,
       loginWithGoogleAccount,
       logoutMember,
       upsertMember,
       deleteMember,
+      refreshAdminMembers,
+      upgradeLegacyPasswords,
       updateRolePermission,
       getEffectiveMemberMenus,
       students,

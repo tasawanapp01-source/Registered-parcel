@@ -16,8 +16,14 @@ import {
   FileEdit,
   ShieldAlert,
   RotateCcw,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  KeyRound,
 } from 'lucide-react';
 import { useParcelSystem, UpsertMemberInput } from '../context/ParcelSystemContext';
+import { normalizeUsernameForMatch } from '../services/supabase';
 import {
   Member,
   MemberRole,
@@ -33,8 +39,11 @@ export const MembersAccessView: React.FC = () => {
     members,
     rolePermissions,
     currentMember,
+    legacyPasswordCount,
     upsertMember,
     deleteMember,
+    refreshAdminMembers,
+    upgradeLegacyPasswords,
     updateRolePermission,
     getEffectiveMemberMenus,
   } = useParcelSystem();
@@ -56,6 +65,15 @@ export const MembersAccessView: React.FC = () => {
     active: true,
   });
   const [formError, setFormError] = useState('');
+  const [showMemberPassword, setShowMemberPassword] = useState(false);
+  const [isSavingMember, setIsSavingMember] = useState(false);
+  const [isUpgradingLegacy, setIsUpgradingLegacy] = useState(false);
+
+  useEffect(() => {
+    if (currentMember?.role === 'ผู้ดูแลระบบ') {
+      void refreshAdminMembers();
+    }
+  }, [currentMember?.role, refreshAdminMembers]);
 
   // Role permissions draft states
   const adminRole = rolePermissions.find((r) => r.roleId === 'admin');
@@ -118,7 +136,7 @@ export const MembersAccessView: React.FC = () => {
     setEditingMember(null);
     setFormData({
       username: '',
-      password: '1234',
+      password: '',
       fullName: '',
       role: 'เจ้าหน้าที่',
       allowedMenus: staffRole?.allowedMenus ? [...staffRole.allowedMenus] : [...DEFAULT_STAFF_MENU_KEYS],
@@ -128,6 +146,7 @@ export const MembersAccessView: React.FC = () => {
       active: true,
     });
     setFormError('');
+    setShowMemberPassword(false);
     setIsModalOpen(true);
   };
 
@@ -143,7 +162,8 @@ export const MembersAccessView: React.FC = () => {
     setFormData({
       memberId: member.memberId,
       username: member.username,
-      password: member.password,
+      // ไม่ดึงรหัสผ่านหรือ hash เดิมมาแสดงในช่องแก้ไข — เว้นว่างไว้หากไม่ต้องการเปลี่ยน
+      password: '',
       fullName: member.fullName,
       role: effectiveRole,
       allowedMenus: [...member.allowedMenus],
@@ -153,7 +173,18 @@ export const MembersAccessView: React.FC = () => {
       active: member.active,
     });
     setFormError('');
+    setShowMemberPassword(false);
     setIsModalOpen(true);
+  };
+
+  const handleUpgradeAllLegacy = async () => {
+    if (isUpgradingLegacy) return;
+    setIsUpgradingLegacy(true);
+    try {
+      await upgradeLegacyPasswords();
+    } finally {
+      setIsUpgradingLegacy(false);
+    }
   };
 
   const handleRoleChangeInForm = (newRole: MemberRole) => {
@@ -204,12 +235,19 @@ export const MembersAccessView: React.FC = () => {
 
   const handleSaveMember = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.username.trim()) {
+    if (isSavingMember) return;
+    const normalizedUser = normalizeUsernameForMatch(formData.username);
+    if (!normalizedUser) {
       setFormError('กรุณากรอกชื่อผู้ใช้ (Username)');
       return;
     }
-    if (!formData.password.trim()) {
-      setFormError('กรุณากรอกรหัสผ่าน');
+    const enteredPassword = formData.password ?? '';
+    if (!editingMember && !enteredPassword.trim()) {
+      setFormError('กรุณากรอกรหัสผ่านสำหรับสมาชิกใหม่');
+      return;
+    }
+    if (enteredPassword.length > 0 && enteredPassword.trim().length < 4) {
+      setFormError('รหัสผ่านต้องมีความยาวอย่างน้อย 4 ตัวอักษร');
       return;
     }
     if (!formData.fullName.trim()) {
@@ -219,7 +257,7 @@ export const MembersAccessView: React.FC = () => {
 
     const duplicate = members.find(
       (m) =>
-        m.username.trim().toLowerCase() === formData.username.trim().toLowerCase() &&
+        normalizeUsernameForMatch(m.username) === normalizedUser &&
         m.memberId !== editingMember?.memberId
     );
     if (duplicate) {
@@ -227,8 +265,25 @@ export const MembersAccessView: React.FC = () => {
       return;
     }
 
-    await upsertMember(formData);
-    setIsModalOpen(false);
+    setFormError('');
+    setIsSavingMember(true);
+    try {
+      await upsertMember({
+        ...formData,
+        username: formData.username.trim(),
+        password: enteredPassword.length > 0 ? enteredPassword : undefined,
+        fullName: formData.fullName.trim(),
+      });
+      setIsModalOpen(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถบันทึกข้อมูลสมาชิกได้ กรุณาตรวจสอบการเชื่อมต่อฐานข้อมูล'
+      );
+    } finally {
+      setIsSavingMember(false);
+    }
   };
 
   const handleDelete = async (member: Member) => {
@@ -364,6 +419,41 @@ export const MembersAccessView: React.FC = () => {
             </button>
           </div>
 
+          {/* One-click upgrade banner for legacy plaintext passwords */}
+          {legacyPasswordCount > 0 && (
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <KeyRound className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-xs font-bold text-amber-900">
+                    พบบัญชีที่ยังใช้รหัสผ่านรูปแบบเดิม {legacyPasswordCount} บัญชี
+                  </div>
+                  <p className="text-[11px] text-amber-800 mt-0.5">
+                    สามารถกดปุ่มด้านขวาเพื่อแปลงรหัสผ่านเดิมทั้งหมดเป็นแบบเข้ารหัสฝั่งเซิร์ฟเวอร์ (scrypt) ได้ทันทีโดยผู้ใช้ยังเข้าสู่ระบบด้วยรหัสผ่านเดิมได้ตามปกติ
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleUpgradeAllLegacy()}
+                disabled={isUpgradingLegacy}
+                className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isUpgradingLegacy ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>กำลังเข้ารหัส...</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>เข้ารหัสรหัสผ่านเดิมทั้งหมด</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
           {/* Members Table */}
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
@@ -425,9 +515,23 @@ export const MembersAccessView: React.FC = () => {
                                   </span>
                                 )}
                               </div>
-                              <span className="font-mono text-xs text-slate-500">
-                                @{member.username}
-                              </span>
+                              <div className="flex items-center flex-wrap gap-2">
+                                <span className="font-mono text-xs text-slate-500">
+                                  @{member.username}
+                                </span>
+                                {member.hasHashedPassword === true && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold">
+                                    <Lock className="w-2.5 h-2.5" />
+                                    เข้ารหัสแล้ว (scrypt)
+                                  </span>
+                                )}
+                                {member.hasHashedPassword === false && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-semibold">
+                                    <KeyRound className="w-2.5 h-2.5" />
+                                    รหัสผ่านเดิม (รอเข้ารหัส)
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
                         </td>
@@ -979,6 +1083,9 @@ export const MembersAccessView: React.FC = () => {
                   <input
                     type="text"
                     required
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     value={formData.username}
                     onChange={(e) => setFormData({ ...formData, username: e.target.value })}
                     placeholder="เช่น teacher_somjai"
@@ -988,16 +1095,43 @@ export const MembersAccessView: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    รหัสผ่าน (Password) *
+                    {editingMember ? 'ตั้งรหัสผ่านใหม่ (ไม่บังคับ)' : 'รหัสผ่าน (Password) *'}
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={formData.password}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    placeholder="รหัสผ่านเข้าใช้งาน"
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                  />
+                  <div className="relative">
+                    <input
+                      type={showMemberPassword ? 'text' : 'password'}
+                      required={!editingMember}
+                      autoComplete="new-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      value={formData.password ?? ''}
+                      onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                      placeholder={
+                        editingMember
+                          ? 'เว้นว่างไว้หากไม่ต้องการเปลี่ยนรหัสผ่าน'
+                          : 'อย่างน้อย 4 ตัวอักษร'
+                      }
+                      className="w-full pl-3 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowMemberPassword((prev) => !prev)}
+                      aria-label={showMemberPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                      className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showMemberPassword ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  {(formData.password ?? '') !== (formData.password ?? '').trim() && (
+                    <p className="text-[10px] text-amber-700 mt-1">
+                      พบช่องว่างด้านหน้าหรือด้านท้ายของรหัสผ่าน
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1152,9 +1286,17 @@ export const MembersAccessView: React.FC = () => {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs cursor-pointer"
+                  disabled={isSavingMember}
+                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-semibold shadow-xs cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
                 >
-                  {editingMember ? 'บันทึกการแก้ไข' : 'เพิ่มสมาชิก'}
+                  {isSavingMember && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>
+                    {isSavingMember
+                      ? 'กำลังบันทึก...'
+                      : editingMember
+                      ? 'บันทึกการแก้ไข'
+                      : 'เพิ่มสมาชิก'}
+                  </span>
                 </button>
               </div>
             </form>

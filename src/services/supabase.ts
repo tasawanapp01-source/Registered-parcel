@@ -9,7 +9,6 @@ import {
   AppMenuKey,
   ALL_MENU_KEYS,
   SupabaseWriteItem,
-  INITIAL_MEMBERS,
   INITIAL_ROLE_PERMISSIONS,
   INITIAL_STUDENTS,
   INITIAL_PARCELS,
@@ -231,10 +230,73 @@ export function isSupabaseConnectionError(error: unknown): boolean {
     msg.includes('network') ||
     msg.includes('fetcherror') ||
     msg.includes('timeout') ||
+    msg.includes('aborted') ||
     msg.includes('econnrefused') ||
     msg.includes('load failed')
   );
 }
+
+export function isSupabaseTimeoutError(error: unknown): boolean {
+  const msg = (
+    typeof error === 'object' && error !== null && 'message' in error
+      ? String((error as { message?: unknown }).message || '')
+      : error instanceof Error
+      ? error.message
+      : String(error || '')
+  ).toLowerCase();
+  return (
+    msg.includes('timeout') ||
+    msg.includes('timed out') ||
+    msg.includes('aborted') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
+/**
+ * ล้างอักขระซ่อน (zero-width characters) และจัดรูป Unicode NFC สำหรับ Username
+ */
+export function normalizeUsernameForMatch(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .normalize('NFC')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * ล้างอักขระซ่อน (zero-width characters) และจัดรูป Unicode NFC สำหรับ Password
+ */
+export function normalizePasswordInput(raw: string | undefined | null): string {
+  return String(raw ?? '')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .normalize('NFC');
+}
+
+/**
+ * รัน Promise พร้อม timeout ที่กำหนด
+ */
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label = 'request'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Timeout: ${label} exceeded ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * รายการคอลัมน์สมาชิกที่ปลอดภัยสำหรับเบราว์เซอร์ (ไม่ดึงคอลัมน์ password/hash ลงฝั่ง Client เด็ดขาด)
+ */
+const SAFE_MEMBER_COLUMNS =
+  'member_id, username, full_name, role, allowed_menus, use_custom_menus, can_edit, can_delete, active, owner_id, created_at, updated_at';
 
 function toStudentRow(st: Student, ownerId: string) {
   const safeCode = sanitizeId(formatStudentCode(st.studentCode), 20);
@@ -358,31 +420,6 @@ function fromParcelRow(row: Record<string, unknown>): Parcel {
   };
 }
 
-function toMemberRow(m: Member, ownerId: string) {
-  const validRoles: MemberRole[] = ['ผู้ดูแลระบบ', 'เจ้าหน้าที่', 'ครู', 'ผู้ใช้'];
-  const safeRole: MemberRole = validRoles.includes(m.role) ? m.role : 'เจ้าหน้าที่';
-  let menus = sanitizeMenuList(m.allowedMenus);
-  if (safeRole === 'ผู้ดูแลระบบ') {
-    menus = Array.from(new Set([...menus, ...ALL_MENU_KEYS]));
-  }
-  const nowIso = new Date().toISOString();
-  return {
-    member_id: sanitizeId(m.memberId, 64),
-    username: sanitizeString(m.username, 1, 80, 'user'),
-    password: sanitizeString(m.password, 1, 100, '1234'),
-    full_name: sanitizeString(m.fullName, 1, 150, 'ผู้ใช้งาน'),
-    role: safeRole,
-    allowed_menus: menus,
-    use_custom_menus: Boolean(m.useCustomMenus),
-    can_edit: m.canEdit !== undefined ? Boolean(m.canEdit) : safeRole !== 'ครู',
-    can_delete: m.canDelete !== undefined ? Boolean(m.canDelete) : safeRole === 'ผู้ดูแลระบบ',
-    active: m.active !== false,
-    owner_id: sanitizeId(m.ownerId || ownerId, 128),
-    created_at: m.createdAt || nowIso,
-    updated_at: nowIso,
-  };
-}
-
 function fromMemberRow(row: Record<string, unknown>): Member {
   const rawRole = String(row.role || 'เจ้าหน้าที่');
   const role: MemberRole =
@@ -402,7 +439,8 @@ function fromMemberRow(row: Record<string, unknown>): Member {
   return {
     memberId: String(row.member_id || ''),
     username: String(row.username || ''),
-    password: String(row.password || ''),
+    // ไม่ส่งค่ารหัสผ่านหรือ hash กลับไปเก็บที่ฝั่ง Client
+    password: '',
     fullName: String(row.full_name || ''),
     role,
     allowedMenus,
@@ -654,7 +692,12 @@ export async function checkSupabaseDetailedStatus(): Promise<SupabaseConnectionD
 /**
  * ดึงข้อมูลทั้งหมดจากตาราง Supabase (รองรับข้อมูลมากกว่า 1,000 แถวอัตโนมัติด้วยการแบ่งหน้า)
  */
-async function selectAllPaginated(table: string, orderCol?: string, ascending = true) {
+async function selectAllPaginated(
+  table: string,
+  orderCol?: string,
+  ascending = true,
+  columns = '*'
+) {
   const PAGE_SIZE = 1000;
   const rows: Record<string, unknown>[] = [];
   let from = 0;
@@ -662,7 +705,7 @@ async function selectAllPaginated(table: string, orderCol?: string, ascending = 
   while (true) {
     let query = supabase
       .from(table)
-      .select('*')
+      .select(columns)
       .range(from, from + PAGE_SIZE - 1);
 
     if (orderCol) {
@@ -674,7 +717,7 @@ async function selectAllPaginated(table: string, orderCol?: string, ascending = 
       throw error;
     }
     if (!data || data.length === 0) break;
-    rows.push(...(data as Record<string, unknown>[]));
+    rows.push(...(data as unknown as Record<string, unknown>[]));
     if (data.length < PAGE_SIZE) break;
     from += PAGE_SIZE;
   }
@@ -683,84 +726,87 @@ async function selectAllPaginated(table: string, orderCol?: string, ascending = 
 }
 
 /**
- * ตั้งค่าข้อมูลเริ่มต้นใน Supabase หากตารางยังว่างเปล่า
+ * ตั้งค่าข้อมูลเริ่มต้นใน Supabase หากตารางยังว่างเปล่า (ตรวจสอบทุกตารางแบบขนานเพื่อลดเวลาหน่วง)
  */
 export async function initializeDefaultSupabaseDataIfEmpty(
   ownerId: string = AUTO_CLOUD_OWNER_ID
-): Promise<{ schemaMissing?: boolean }> {
+): Promise<{ schemaMissing?: boolean; connectionFailed?: boolean }> {
   try {
-    const { data: rpCheck, error: rpErr } = await supabase
-      .from('role_permissions')
-      .select('role_id')
-      .limit(1);
+    const [rpRes, mRes, stRes, pRes, sRes] = await withTimeout(
+      Promise.all([
+        supabase.from('role_permissions').select('role_id').limit(1),
+        supabase.from('members').select('member_id').limit(1),
+        supabase.from('students').select('student_code').limit(1),
+        supabase.from('parcels').select('tracking_number').limit(1),
+        supabase.from('system_settings').select('setting_id').limit(1),
+      ]),
+      10_000,
+      'initialize_check'
+    );
 
-    if (rpErr) {
-      if (isSupabaseTableMissingError(rpErr)) return { schemaMissing: true };
-      return {};
+    const anySchemaMissing = [rpRes.error, mRes.error, stRes.error, pRes.error, sRes.error].some(
+      (err) => err && isSupabaseTableMissingError(err)
+    );
+    if (anySchemaMissing) {
+      return { schemaMissing: true };
     }
 
-    if (!rpCheck || rpCheck.length === 0) {
-      await supabase
-        .from('role_permissions')
-        .upsert(
-          INITIAL_ROLE_PERMISSIONS.map((rp) => toRolePermissionRow(rp, ownerId)),
-          { onConflict: 'role_id' }
-        );
+    const anyConnectionErr = [rpRes.error, mRes.error, stRes.error, pRes.error, sRes.error].some(
+      (err) => err && isSupabaseConnectionError(err)
+    );
+    if (anyConnectionErr) {
+      return { connectionFailed: true };
     }
 
-    const { data: mCheck } = await supabase
-      .from('members')
-      .select('member_id')
-      .limit(1);
+    const seedTasks: Array<PromiseLike<unknown>> = [];
 
-    if (!mCheck || mCheck.length === 0) {
-      await supabase
-        .from('members')
-        .upsert(
-          INITIAL_MEMBERS.map((m) => toMemberRow(m, ownerId)),
-          { onConflict: 'member_id' }
-        );
+    if (!rpRes.error && (!rpRes.data || rpRes.data.length === 0)) {
+      seedTasks.push(
+        supabase
+          .from('role_permissions')
+          .upsert(
+            INITIAL_ROLE_PERMISSIONS.map((rp) => toRolePermissionRow(rp, ownerId)),
+            { onConflict: 'role_id' }
+          )
+      );
     }
 
-    const { data: stCheck } = await supabase
-      .from('students')
-      .select('student_code')
-      .limit(1);
+    // หมายเหตุ: ไม่ seed ตาราง members จากฝั่ง Client — การสร้างผู้ดูแลระบบเริ่มต้นดำเนินการฝั่งเซิร์ฟเวอร์เท่านั้น
 
-    if (!stCheck || stCheck.length === 0) {
-      await supabase
-        .from('students')
-        .upsert(
-          INITIAL_STUDENTS.map((s) => toStudentRow(s, ownerId)),
-          { onConflict: 'student_code' }
-        );
+    if (!stRes.error && (!stRes.data || stRes.data.length === 0) && INITIAL_STUDENTS.length > 0) {
+      seedTasks.push(
+        supabase
+          .from('students')
+          .upsert(
+            INITIAL_STUDENTS.map((s) => toStudentRow(s, ownerId)),
+            { onConflict: 'student_code' }
+          )
+      );
     }
 
-    const { data: pCheck } = await supabase
-      .from('parcels')
-      .select('tracking_number')
-      .limit(1);
-
-    if (!pCheck || pCheck.length === 0) {
-      await supabase
-        .from('parcels')
-        .upsert(
-          INITIAL_PARCELS.map((p) => toParcelRow(p, ownerId)),
-          { onConflict: 'tracking_number' }
-        );
+    if (!pRes.error && (!pRes.data || pRes.data.length === 0) && INITIAL_PARCELS.length > 0) {
+      seedTasks.push(
+        supabase
+          .from('parcels')
+          .upsert(
+            INITIAL_PARCELS.map((p) => toParcelRow(p, ownerId)),
+            { onConflict: 'tracking_number' }
+          )
+      );
     }
 
-    const { data: sCheck } = await supabase
-      .from('system_settings')
-      .select('setting_id')
-      .limit(1);
+    if (!sRes.error && (!sRes.data || sRes.data.length === 0)) {
+      seedTasks.push(
+        supabase
+          .from('system_settings')
+          .upsert([toSystemSettingRow(DEFAULT_PARCEL_RATE_LIMIT_CONFIG, ownerId)], {
+            onConflict: 'setting_id',
+          })
+      );
+    }
 
-    if (!sCheck || sCheck.length === 0) {
-      await supabase
-        .from('system_settings')
-        .upsert([toSystemSettingRow(DEFAULT_PARCEL_RATE_LIMIT_CONFIG, ownerId)], {
-          onConflict: 'setting_id',
-        });
+    if (seedTasks.length > 0) {
+      await withTimeout(Promise.all(seedTasks), 10_000, 'initialize_seed');
     }
 
     return {};
@@ -768,12 +814,120 @@ export async function initializeDefaultSupabaseDataIfEmpty(
     if (isSupabaseTableMissingError(error)) {
       return { schemaMissing: true };
     }
+    if (isSupabaseConnectionError(error)) {
+      return { connectionFailed: true };
+    }
     return {};
   }
 }
 
 /**
- * ดึงข้อมูลทั้งหมดจาก Supabase
+ * โหลดข้อมูลสมาชิกและสิทธิ์แบบเบาและรวดเร็ว (ใช้ตรวจสอบสถานะพร้อมใช้งานของระบบ Login โดยไม่ต้องรอข้อมูลพัสดุ)
+ */
+export async function fetchMembersFastFromSupabase(options?: {
+  timeoutMs?: number;
+  maxRetries?: number;
+  onRetry?: (attempt: number) => void;
+}): Promise<{
+  members: Member[];
+  rolePermissions: RolePermission[];
+  schemaMissing: boolean;
+  connectionFailed: boolean;
+  timedOut: boolean;
+  errorMessage?: string;
+}> {
+  const timeoutMs = options?.timeoutMs ?? 8_000;
+  const maxRetries = options?.maxRetries ?? 2;
+
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    try {
+      const [mRes, rpRes] = await withTimeout(
+        Promise.all([
+          supabase.from('members').select(SAFE_MEMBER_COLUMNS).limit(500),
+          supabase.from('role_permissions').select('*').limit(20),
+        ]),
+        timeoutMs,
+        'fetch_members_fast'
+      );
+
+      if (mRes.error) throw mRes.error;
+      if (rpRes.error && isSupabaseTableMissingError(rpRes.error)) throw rpRes.error;
+
+      const memberRows = (mRes.data ?? []) as unknown as Record<string, unknown>[];
+      let roleRows = (rpRes.data ?? []) as Record<string, unknown>[];
+
+      // หากตาราง role_permissions ยังว่างเปล่า ให้ seed เฉพาะสิทธิ์พื้นฐาน (ไม่แตะต้องตาราง members)
+      if (roleRows.length === 0) {
+        await withTimeout(
+          Promise.resolve(
+            supabase
+              .from('role_permissions')
+              .upsert(
+                INITIAL_ROLE_PERMISSIONS.map((rp) =>
+                  toRolePermissionRow(rp, AUTO_CLOUD_OWNER_ID)
+                ),
+                { onConflict: 'role_id' }
+              )
+          ),
+          timeoutMs,
+          'seed_default_role_permissions'
+        );
+
+        const seededRpRes = await withTimeout(
+          Promise.resolve(supabase.from('role_permissions').select('*').limit(20)),
+          timeoutMs,
+          'refetch_seeded_roles'
+        );
+        if (!seededRpRes.error && seededRpRes.data) {
+          roleRows = seededRpRes.data as Record<string, unknown>[];
+        }
+      }
+
+      return {
+        members: memberRows.map(fromMemberRow),
+        rolePermissions: roleRows.map(fromRolePermissionRow),
+        schemaMissing: false,
+        connectionFailed: false,
+        timedOut: false,
+      };
+    } catch (err) {
+      lastError = err;
+      if (isSupabaseTableMissingError(err)) {
+        return {
+          members: [],
+          rolePermissions: [],
+          schemaMissing: true,
+          connectionFailed: true,
+          timedOut: false,
+          errorMessage: 'ไม่พบตารางข้อมูลสมาชิกใน Supabase กรุณารัน setup.sql',
+        };
+      }
+      if (attempt <= maxRetries) {
+        options?.onRetry?.(attempt);
+        await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      }
+    }
+  }
+
+  return {
+    members: [],
+    rolePermissions: [],
+    schemaMissing: false,
+    connectionFailed: true,
+    timedOut: isSupabaseTimeoutError(lastError),
+    errorMessage:
+      typeof lastError === 'object' && lastError !== null && 'message' in lastError
+        ? String((lastError as { message?: unknown }).message)
+        : lastError instanceof Error
+        ? lastError.message
+        : String(lastError || 'ไม่สามารถเชื่อมต่อฐานข้อมูลได้'),
+  };
+}
+
+/**
+ * ดึงข้อมูลทั้งหมดจาก Supabase (ใช้เฉพาะคอลัมน์สมาชิกที่ปลอดภัย ไม่ดึง password/hash)
  */
 export async function fetchCloudDataFromSupabase(
   _primaryOwnerId: string = AUTO_CLOUD_OWNER_ID,
@@ -795,7 +949,7 @@ export async function fetchCloudDataFromSupabase(
       await Promise.all([
         selectAllPaginated('students', 'seq_no', true),
         selectAllPaginated('parcels', 'created_at', false),
-        selectAllPaginated('members'),
+        selectAllPaginated('members', undefined, true, SAFE_MEMBER_COLUMNS),
         selectAllPaginated('role_permissions'),
         supabase
           .from('system_settings')
@@ -875,8 +1029,6 @@ export async function saveBatchDirectlyToSupabase(
     const parcelDeletes = new Set<string>();
     const studentUpserts = new Map<string, ReturnType<typeof toStudentRow>>();
     const studentDeletes = new Set<string>();
-    const memberUpserts = new Map<string, ReturnType<typeof toMemberRow>>();
-    const memberDeletes = new Set<string>();
     const rolePermUpserts = new Map<string, ReturnType<typeof toRolePermissionRow>>();
     const rolePermDeletes = new Set<string>();
     const settingUpserts = new Map<string, ReturnType<typeof toSystemSettingRow>>();
@@ -903,15 +1055,8 @@ export async function saveBatchDirectlyToSupabase(
           studentUpserts.set(row.student_code, row);
         }
       } else if (item.collection === 'members') {
-        const safeId = sanitizeId(item.docId, 64);
-        if (item.action === 'delete') {
-          memberUpserts.delete(safeId);
-          memberDeletes.add(safeId);
-        } else if (item.data) {
-          memberDeletes.delete(safeId);
-          const row = toMemberRow(item.data as Member, effectiveOwnerId);
-          memberUpserts.set(row.member_id, row);
-        }
+        // ข้อมูลสมาชิกและรหัสผ่านที่เข้ารหัสต้องจัดการผ่านเซิร์ฟเวอร์ (/api/members/*) เท่านั้น
+        continue;
       } else if (item.collection === 'role_permissions') {
         const safeRoleId = sanitizeId(item.docId, 20);
         if (item.action === 'delete') {
@@ -959,20 +1104,6 @@ export async function saveBatchDirectlyToSupabase(
           .from('parcels')
           .delete()
           .in('tracking_number', Array.from(parcelDeletes));
-        if (error) throw error;
-      }
-
-      if (memberUpserts.size > 0) {
-        const { error } = await supabase
-          .from('members')
-          .upsert(Array.from(memberUpserts.values()), { onConflict: 'member_id' });
-        if (error) throw error;
-      }
-      if (memberDeletes.size > 0) {
-        const { error } = await supabase
-          .from('members')
-          .delete()
-          .in('member_id', Array.from(memberDeletes));
         if (error) throw error;
       }
 

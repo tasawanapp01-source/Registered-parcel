@@ -217,6 +217,7 @@ export interface Member {
   memberId: string;
   username: string;
   password: string;
+  hasHashedPassword?: boolean;
   fullName: string;
   role: MemberRole;
   allowedMenus: AppMenuKey[];
@@ -999,7 +1000,8 @@ export const INITIAL_MEMBERS: Member[] = [
   {
     memberId: 'admin_default',
     username: 'admin',
-    password: '213894120',
+    password: '',
+    hasHashedPassword: true,
     fullName: 'ผู้ดูแลระบบหลัก (Admin)',
     role: 'ผู้ดูแลระบบ',
     allowedMenus: [...ALL_MENU_KEYS],
@@ -1014,7 +1016,8 @@ export const INITIAL_MEMBERS: Member[] = [
   {
     memberId: 'staff_default',
     username: 'staff',
-    password: '1234',
+    password: '',
+    hasHashedPassword: true,
     fullName: 'เจ้าหน้าที่ห้องพัสดุ',
     role: 'เจ้าหน้าที่',
     allowedMenus: [...DEFAULT_STAFF_MENU_KEYS],
@@ -1029,7 +1032,8 @@ export const INITIAL_MEMBERS: Member[] = [
   {
     memberId: 'teacher_default',
     username: 'teacher',
-    password: '1234',
+    password: '',
+    hasHashedPassword: true,
     fullName: 'ครูประจำหอพัก',
     role: 'ครู',
     allowedMenus: [...DEFAULT_TEACHER_MENU_KEYS],
