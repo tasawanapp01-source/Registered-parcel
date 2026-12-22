@@ -166,6 +166,20 @@ CREATE POLICY "spms_role_permissions_all" ON public.role_permissions FOR ALL TO 
 DROP POLICY IF EXISTS "spms_system_settings_all" ON public.system_settings;
 CREATE POLICY "spms_system_settings_all" ON public.system_settings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+DO $$
+DECLARE
+  t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['students', 'parcels', 'members', 'role_permissions', 'system_settings'] LOOP
+    BEGIN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+      WHEN undefined_object THEN NULL;
+    END;
+  END LOOP;
+END $$;
+
 NOTIFY pgrst, 'reload schema';`;
 
 export function sanitizeId(raw: string, maxLen = 64): string {
@@ -1263,5 +1277,117 @@ export async function findParcelInSupabaseFallback(
   return {
     parcels: Array.from(resultMap.values()),
     readsCount,
+  };
+}
+
+export interface SupabaseRealtimeHandlers {
+  onParcelUpsert: (parcel: Parcel) => void;
+  onParcelDelete: (trackingNumber: string) => void;
+  onStudentUpsert: (student: Student) => void;
+  onStudentDelete: (studentCode: string) => void;
+  onRolePermissionUpsert: (rolePermission: RolePermission) => void;
+  onRolePermissionDelete: (roleId: string) => void;
+  onRateLimitUpdate: (config: ParcelRateLimitConfig) => void;
+  onMembersChanged: () => void;
+  onReconnect: () => void;
+}
+
+/**
+ * เชื่อมต่อ Supabase Realtime (postgres_changes) เพื่อให้ผู้ใช้งานหลายคนพร้อมกัน
+ * เห็นการเพิ่ม/แก้ไข/ลบข้อมูลพัสดุ นักเรียน สิทธิ์ และการตั้งค่าได้ทันทีแบบเรียลไทม์
+ * หมายเหตุ: ตาราง members จะส่งสัญญาณให้ดึงเฉพาะคอลัมน์ที่ปลอดภัยเท่านั้น (ไม่อ่าน password/hash)
+ */
+export function subscribeToSupabaseRealtime(
+  handlers: SupabaseRealtimeHandlers
+): () => void {
+  let hasSubscribedOnce = false;
+  let isDisposed = false;
+
+  const channel = supabase
+    .channel('spms-realtime-sync')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'parcels' },
+      (payload) => {
+        if (isDisposed) return;
+        if (payload.eventType === 'DELETE') {
+          const oldRow = payload.old as Record<string, unknown> | null;
+          const tracking = String(oldRow?.tracking_number || '').trim();
+          if (tracking) handlers.onParcelDelete(tracking);
+          return;
+        }
+        const newRow = payload.new as Record<string, unknown> | null;
+        if (newRow && newRow.tracking_number) {
+          handlers.onParcelUpsert(fromParcelRow(newRow));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'students' },
+      (payload) => {
+        if (isDisposed) return;
+        if (payload.eventType === 'DELETE') {
+          const oldRow = payload.old as Record<string, unknown> | null;
+          const rawCode = String(oldRow?.student_code || '').trim();
+          if (rawCode) handlers.onStudentDelete(formatStudentCode(rawCode));
+          return;
+        }
+        const newRow = payload.new as Record<string, unknown> | null;
+        if (newRow && newRow.student_code) {
+          handlers.onStudentUpsert(fromStudentRow(newRow));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'role_permissions' },
+      (payload) => {
+        if (isDisposed) return;
+        if (payload.eventType === 'DELETE') {
+          const oldRow = payload.old as Record<string, unknown> | null;
+          const roleId = String(oldRow?.role_id || '').trim();
+          if (roleId) handlers.onRolePermissionDelete(roleId);
+          return;
+        }
+        const newRow = payload.new as Record<string, unknown> | null;
+        if (newRow && newRow.role_id) {
+          handlers.onRolePermissionUpsert(fromRolePermissionRow(newRow));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'system_settings' },
+      (payload) => {
+        if (isDisposed || payload.eventType === 'DELETE') return;
+        const newRow = payload.new as Record<string, unknown> | null;
+        if (newRow && newRow.setting_id === 'parcel_rate_limits') {
+          handlers.onRateLimitUpdate(fromSystemSettingRow(newRow));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'members' },
+      () => {
+        if (isDisposed) return;
+        handlers.onMembersChanged();
+      }
+    )
+    .subscribe((status) => {
+      if (isDisposed) return;
+      if (status === 'SUBSCRIBED') {
+        if (hasSubscribedOnce) {
+          handlers.onReconnect();
+        } else {
+          hasSubscribedOnce = true;
+        }
+      }
+    });
+
+  return () => {
+    isDisposed = true;
+    void supabase.removeChannel(channel);
   };
 }

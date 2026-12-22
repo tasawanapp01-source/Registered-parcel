@@ -10,9 +10,14 @@ const SUPABASE_KEY =
 
 const SESSION_SECRET = (() => {
   const configured = Deno.env.get('SESSION_SECRET')?.trim();
-  return configured && configured.length >= 16
-    ? configured
-    : crypto.randomBytes(32).toString('hex');
+  if (configured && configured.length >= 16) return configured;
+  if (SUPABASE_KEY) {
+    return crypto
+      .createHmac('sha256', SUPABASE_KEY)
+      .update('spms-edge-session-v1')
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
 })();
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
@@ -63,25 +68,22 @@ const CUSTOM_ALLOWED_ORIGINS = new Set(
     })
 );
 
+const DEFAULT_ALLOWED_ORIGINS = new Set<string>([
+  'https://tasawanapp01-source.github.io',
+]);
+
 function resolveAllowedOrigin(originHeader: string | null): string | null {
   if (!originHeader) return null;
   const normalized = originHeader.trim().replace(/\/+$/, '');
   if (!normalized) return null;
 
-  if (CUSTOM_ALLOWED_ORIGINS.has(normalized)) {
+  if (DEFAULT_ALLOWED_ORIGINS.has(normalized) || CUSTOM_ALLOWED_ORIGINS.has(normalized)) {
     return normalized;
   }
 
   try {
     const parsed = new URL(normalized);
     const hostname = parsed.hostname.toLowerCase();
-    // Allow GitHub Pages origins automatically (no manual CORS_ALLOWED_ORIGINS needed)
-    if (
-      parsed.protocol === 'https:' &&
-      (hostname.endsWith('.github.io') || hostname === 'github.io')
-    ) {
-      return normalized;
-    }
     // Allow localhost for local development
     if (
       (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&

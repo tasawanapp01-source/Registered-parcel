@@ -54,6 +54,7 @@ import {
   SUPABASE_SETUP_SQL,
   AUTO_CLOUD_EMAIL,
   AUTO_CLOUD_OWNER_ID,
+  subscribeToSupabaseRealtime,
 } from '../services/supabase';
 import {
   apiGetAuthStatus,
@@ -758,18 +759,122 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
     void bootstrapFromSupabase();
   }, [checkServerAuthStatus, loadMembersFast, loadDataDirectlyFromSupabase]);
 
-  // ซิงก์ข้อมูลล่าสุดจาก Supabase อัตโนมัติเมื่อหน้าต่างกลับมาโฟกัส (เว้นระยะอย่างน้อย 15 วินาที)
+  // ซิงก์ข้อมูลล่าสุดจาก Supabase อัตโนมัติเมื่อหน้าต่างกลับมาโฟกัสหรือเชื่อมต่อเน็ตใหม่ (เว้นระยะอย่างน้อย 15 วินาที)
   useEffect(() => {
     const onFocus = () => {
       if (isUploadingRef.current) return;
       if (Date.now() - lastRefreshTimeRef.current < 15_000) return;
       void loadDataDirectlyFromSupabase(true);
     };
+    const onOnline = () => {
+      if (isUploadingRef.current) return;
+      void loadDataDirectlyFromSupabase(true);
+      void loadMembersFast();
+    };
     window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
     return () => {
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
     };
-  }, [loadDataDirectlyFromSupabase]);
+  }, [loadDataDirectlyFromSupabase, loadMembersFast]);
+
+  // เชื่อมต่อ Supabase Realtime เพื่อให้ผู้ใช้งานหลายคนพร้อมกันเห็นการเปลี่ยนแปลงทันที (idempotent + last-write-wins)
+  useEffect(() => {
+    let membersRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const isIncomingNewerOrEqual = (incomingIso?: string, existingIso?: string): boolean => {
+      if (!existingIso) return true;
+      const inTs = incomingIso ? Date.parse(incomingIso) : NaN;
+      const exTs = Date.parse(existingIso);
+      if (Number.isNaN(inTs) || Number.isNaN(exTs)) return true;
+      return inTs >= exTs;
+    };
+
+    const unsubscribe = subscribeToSupabaseRealtime({
+      onParcelUpsert: (incoming) => {
+        const key = incoming.id || incoming.trackingNumber;
+        if (!key) return;
+        setParcels((prev) => {
+          const existing = prev.find((p) => (p.id || p.trackingNumber) === key);
+          if (existing && !isIncomingNewerOrEqual(incoming.updatedAt, existing.updatedAt)) {
+            return prev;
+          }
+          const next = [
+            incoming,
+            ...prev.filter((p) => (p.id || p.trackingNumber) !== key),
+          ];
+          next.sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+          return next;
+        });
+      },
+      onParcelDelete: (trackingNumber) => {
+        setParcels((prev) => {
+          const next = prev.filter((p) => (p.id || p.trackingNumber) !== trackingNumber);
+          return next.length === prev.length ? prev : next;
+        });
+      },
+      onStudentUpsert: (incoming) => {
+        const code = formatStudentCode(incoming.studentCode);
+        if (!code) return;
+        setStudents((prev) => {
+          const existing = prev.find((s) => formatStudentCode(s.studentCode) === code);
+          if (existing && !isIncomingNewerOrEqual(incoming.updatedAt, existing.updatedAt)) {
+            return prev;
+          }
+          const next = [
+            incoming,
+            ...prev.filter((s) => formatStudentCode(s.studentCode) !== code),
+          ];
+          next.sort((a, b) => a.seqNo - b.seqNo);
+          return next;
+        });
+      },
+      onStudentDelete: (studentCode) => {
+        const target = formatStudentCode(studentCode);
+        setStudents((prev) => {
+          const next = prev.filter((s) => formatStudentCode(s.studentCode) !== target);
+          return next.length === prev.length ? prev : next;
+        });
+      },
+      onRolePermissionUpsert: (incoming) => {
+        setRolePermissions((prev) => {
+          const existing = prev.find((r) => r.roleId === incoming.roleId);
+          if (existing && !isIncomingNewerOrEqual(incoming.updatedAt, existing.updatedAt)) {
+            return prev;
+          }
+          return [incoming, ...prev.filter((r) => r.roleId !== incoming.roleId)];
+        });
+      },
+      onRolePermissionDelete: (roleId) => {
+        setRolePermissions((prev) => {
+          const next = prev.filter((r) => r.roleId !== roleId);
+          return next.length === prev.length ? prev : next;
+        });
+      },
+      onRateLimitUpdate: (config) => {
+        setParcelRateLimitConfig(config);
+      },
+      onMembersChanged: () => {
+        if (membersRefreshTimer) clearTimeout(membersRefreshTimer);
+        membersRefreshTimer = setTimeout(() => {
+          void loadMembersFast();
+        }, 400);
+      },
+      onReconnect: () => {
+        if (isUploadingRef.current) return;
+        void loadDataDirectlyFromSupabase(true);
+        void loadMembersFast();
+      },
+    });
+
+    return () => {
+      if (membersRefreshTimer) clearTimeout(membersRefreshTimer);
+      unsubscribe();
+    };
+  }, [loadDataDirectlyFromSupabase, loadMembersFast]);
 
   // In-Memory Hash Map สำหรับค้นหาข้อมูลนักเรียนทันที
   const studentMap = useMemo(() => {

@@ -116,5 +116,20 @@ CREATE POLICY "spms_role_permissions_all" ON public.role_permissions FOR ALL TO 
 DROP POLICY IF EXISTS "spms_system_settings_all" ON public.system_settings;
 CREATE POLICY "spms_system_settings_all" ON public.system_settings FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
 
+-- เปิดใช้งาน Supabase Realtime สำหรับผู้ใช้งานหลายคนพร้อมกัน (รันซ้ำได้โดยไม่เกิด Error)
+DO $$
+DECLARE
+  t TEXT;
+BEGIN
+  FOREACH t IN ARRAY ARRAY['students', 'parcels', 'members', 'role_permissions', 'system_settings'] LOOP
+    BEGIN
+      EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
+    EXCEPTION
+      WHEN duplicate_object THEN NULL;
+      WHEN undefined_object THEN NULL;
+    END;
+  END LOOP;
+END $$;
+
 -- รีโหลด Schema Cache ของ PostgREST ทันที
 NOTIFY pgrst, 'reload schema';

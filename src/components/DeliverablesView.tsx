@@ -812,7 +812,7 @@ git push -u origin main`;
               ออนไลน์พร้อมใช้งานอัตโนมัติ
             </h3>
             <p className="text-xs text-slate-600 leading-relaxed">
-              ไปที่แท็บ <strong>Actions</strong> บน GitHub ระบบจะ Build และเผยแพร่เว็บไซต์ขึ้นลิงก์ <code className="font-mono">https://&lt;username&gt;.github.io/&lt;repo&gt;/</code> ภายใน 1-2 นาที
+              ไปที่แท็บ <strong>Actions</strong> บน GitHub ระบบจะ Build และเผยแพร่เว็บไซต์ขึ้นลิงก์ <code className="font-mono">https://tasawanapp01-source.github.io/Registered-parcel/</code> ภายใน 1-2 นาที
             </p>
           </div>
         </div>
@@ -975,7 +975,7 @@ git push -u origin main`;
                 ไปที่เมนู <strong>Authentication &gt; Sign-in method</strong> และเปิดใช้งาน <strong>Google Sign-In</strong>
               </li>
               <li>
-                ไปที่เมนู <strong>Authentication &gt; Settings &gt; Authorized domains</strong> แล้วเพิ่มโดเมน GitHub Pages ของคุณ เช่น <code className="font-mono">username.github.io</code>
+                ไปที่เมนู <strong>Authentication &gt; Settings &gt; Authorized domains</strong> แล้วเพิ่มโดเมน GitHub Pages ของคุณ เช่น <code className="font-mono">tasawanapp01-source.github.io</code>
               </li>
               <li>
                 ไปที่เมนู <strong>Firestore Database &gt; Rules</strong> และวางกฎความปลอดภัยจากไฟล์ <code className="font-mono">firestore.rules</code>
