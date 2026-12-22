@@ -283,7 +283,17 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
                 ) : (
                   <WifiOff className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
                 )}
-                <span className="leading-relaxed font-medium">{authDbMessage}</span>
+                <div className="space-y-1 min-w-0">
+                  <span className="leading-relaxed font-medium block">{authDbMessage}</span>
+                  {authDbMessage.includes('ไม่พบเซิร์ฟเวอร์ยืนยันตัวตน') && (
+                    <span className="block text-[11px] text-amber-800/90 leading-relaxed">
+                      หากเปิดผ่าน GitHub Pages หรือโฮสต์ไฟล์นิ่ง ระบบจะไม่มีเซิร์ฟเวอร์ยืนยันตัวตนในตัว
+                      กรุณาเปิดผ่านลิงก์เซิร์ฟเวอร์หลักของระบบ หรือกำหนดค่า{' '}
+                      <code className="font-mono font-semibold">VITE_AUTH_API_BASE_URL</code>{' '}
+                      ชี้ไปยังเซิร์ฟเวอร์หลัก (การค้นหาพัสดุด้านล่างยังใช้งานได้ตามปกติ)
+                    </span>
+                  )}
+                </div>
               </div>
               {authDbStatus !== 'slow' && (
                 <button

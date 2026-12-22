@@ -44,6 +44,25 @@ export interface ServerMemberPayload {
   active: boolean;
 }
 
+const RAW_AUTH_API_BASE = (import.meta.env.VITE_AUTH_API_BASE_URL || '')
+  .trim()
+  .replace(/\/+$/, '');
+
+const AUTH_API_BASE = (() => {
+  if (!RAW_AUTH_API_BASE) return '';
+  try {
+    const parsed = new URL(RAW_AUTH_API_BASE);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return RAW_AUTH_API_BASE;
+  } catch {
+    return '';
+  }
+})();
+
+function buildAuthUrl(path: string): string {
+  return `${AUTH_API_BASE}${path}`;
+}
+
 async function fetchJsonWithTimeout<T>(
   url: string,
   options: RequestInit,
@@ -86,7 +105,7 @@ function isAbortOrTimeout(err: unknown): boolean {
 export async function apiGetAuthStatus(): Promise<ServerAuthStatusResponse> {
   try {
     const res = await fetchJsonWithTimeout<ServerAuthStatusResponse>(
-      '/api/auth/status',
+      buildAuthUrl('/api/auth/status'),
       { method: 'GET' },
       10_000
     );
@@ -129,7 +148,7 @@ export async function apiLogin(
 
     try {
       const res = await fetchJsonWithTimeout<ServerLoginResponse>(
-        '/api/auth/login',
+        buildAuthUrl('/api/auth/login'),
         {
           method: 'POST',
           body: JSON.stringify({ username, password }),
@@ -188,7 +207,7 @@ export async function apiSetupInitialAdmin(input: {
 }): Promise<ServerLoginResponse> {
   try {
     const res = await fetchJsonWithTimeout<ServerLoginResponse>(
-      '/api/auth/setup-admin',
+      buildAuthUrl('/api/auth/setup-admin'),
       {
         method: 'POST',
         body: JSON.stringify(input),
@@ -216,7 +235,7 @@ export async function apiLogout(token: string | null): Promise<void> {
   if (!token) return;
   try {
     await fetchJsonWithTimeout<{ success: boolean }>(
-      '/api/auth/logout',
+      buildAuthUrl('/api/auth/logout'),
       {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
@@ -240,7 +259,7 @@ export async function apiListMembers(token: string): Promise<{
     legacyCount?: number;
     message?: string;
   }>(
-    '/api/members/list',
+    buildAuthUrl('/api/members/list'),
     {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
@@ -271,7 +290,7 @@ export async function apiUpsertMember(
     member?: Member;
     message?: string;
   }>(
-    '/api/members/upsert',
+    buildAuthUrl('/api/members/upsert'),
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
@@ -296,7 +315,7 @@ export async function apiDeleteMember(
     success: boolean;
     message?: string;
   }>(
-    '/api/members/delete',
+    buildAuthUrl('/api/members/delete'),
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
@@ -327,7 +346,7 @@ export async function apiHashLegacyPasswords(token: string): Promise<{
     members?: Member[];
     message?: string;
   }>(
-    '/api/members/hash-legacy',
+    buildAuthUrl('/api/members/hash-legacy'),
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },

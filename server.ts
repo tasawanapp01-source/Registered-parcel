@@ -1,21 +1,23 @@
 import 'dotenv/config';
-import express, { Request, Response, NextFunction } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { createClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 // ---------------------------------------------------------------------------
 // Configuration (private keys strictly from process.env)
 // ---------------------------------------------------------------------------
 const DEFAULT_PUBLIC_SUPABASE_URL = 'https://dfzucqnxvncbfnmtugcd.supabase.co';
-const DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY =
-  'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5';
+const DEFAULT_PUBLIC_SUPABASE_ANON_KEY =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRmenVjcW54dm5jYmZubXR1Z2NkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ2NDk2NzAsImV4cCI6MjExMDIyNTY3MH0.IJh0qq6OYQBShuUvZYjabJFpozzB9BN4R4JEy13fIqI';
 
 const SUPABASE_URL =
   process.env.SUPABASE_URL ||
@@ -24,9 +26,11 @@ const SUPABASE_URL =
 
 const SUPABASE_KEY =
   process.env.SUPABASE_SERVICE_ROLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  process.env.VITE_SUPABASE_ANON_KEY ||
   process.env.SUPABASE_PUBLISHABLE_KEY ||
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  DEFAULT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  DEFAULT_PUBLIC_SUPABASE_ANON_KEY;
 
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length >= 16
@@ -561,6 +565,38 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '25mb' }));
+
+  // Allow explicitly allowlisted cross-origin frontends (never wildcard) for Bearer-token API access
+  const allowedOrigins = new Set(
+    String(process.env.CORS_ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((origin) => origin.trim().replace(/\/+$/, ''))
+      .filter((origin) => {
+        if (!origin) return false;
+        try {
+          const parsed = new URL(origin);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      })
+  );
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const reqOrigin =
+      typeof req.headers.origin === 'string' ? req.headers.origin.replace(/\/+$/, '') : '';
+    if (reqOrigin && allowedOrigins.has(reqOrigin)) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
 
   // Periodic cleanup of expired revoked tokens
   setInterval(pruneRevokedTokens, 30 * 60 * 1000).unref();
