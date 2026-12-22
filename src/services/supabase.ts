@@ -22,17 +22,18 @@ import {
 export const AUTO_CLOUD_EMAIL = 'Tasawan_app01@pcccr.ac.th';
 export const AUTO_CLOUD_OWNER_ID = 'tasawan_app01_pcccr_ac_th';
 
-// ใช้เฉพาะ Anon Public Key (Public Client Key) ตามมาตรฐานความปลอดภัยของ Supabase
+// ใช้เฉพาะ Publishable Key (Public Client Key) ตามมาตรฐานความปลอดภัยของ Supabase
+// ห้ามนำ SUPABASE_SECRET_KEY มาใส่ในโค้ดฝั่งเบราว์เซอร์หรือ VITE_* เด็ดขาด
 const DEFAULT_SUPABASE_URL = 'https://dfzucqnxvncbfnmtugcd.supabase.co';
-const DEFAULT_SUPABASE_ANON_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRmenVjcW54dm5jYmZubXR1Z2NkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ2NDk2NzAsImV4cCI6MjExMDIyNTY3MH0.IJh0qq6OYQBShuUvZYjabJFpozzB9BN4R4JEy13fIqI';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY =
+  'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5';
 
 export const SUPABASE_URL =
   import.meta.env.VITE_SUPABASE_URL || DEFAULT_SUPABASE_URL;
 export const SUPABASE_PUBLISHABLE_KEY =
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  DEFAULT_SUPABASE_ANON_KEY;
+  import.meta.env.VITE_SUPABASE_ANON_KEY ||
+  DEFAULT_SUPABASE_PUBLISHABLE_KEY;
 
 export const SUPABASE_PROJECT_REF = (() => {
   try {

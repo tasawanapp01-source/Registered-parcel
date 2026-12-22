@@ -285,12 +285,12 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
                 )}
                 <div className="space-y-1 min-w-0">
                   <span className="leading-relaxed font-medium block">{authDbMessage}</span>
-                  {authDbMessage.includes('ไม่พบเซิร์ฟเวอร์ยืนยันตัวตน') && (
+                  {authDbMessage.includes('auth-api') && (
                     <span className="block text-[11px] text-amber-800/90 leading-relaxed">
-                      หากเปิดผ่าน GitHub Pages หรือโฮสต์ไฟล์นิ่ง ระบบจะไม่มีเซิร์ฟเวอร์ยืนยันตัวตนในตัว
-                      กรุณาเปิดผ่านลิงก์เซิร์ฟเวอร์หลักของระบบ หรือกำหนดค่า{' '}
-                      <code className="font-mono font-semibold">VITE_AUTH_API_BASE_URL</code>{' '}
-                      ชี้ไปยังเซิร์ฟเวอร์หลัก (การค้นหาพัสดุด้านล่างยังใช้งานได้ตามปกติ)
+                      ระบบบน GitHub Pages จะเชื่อมต่อฟังก์ชัน{' '}
+                      <code className="font-mono font-semibold">supabase/functions/auth-api</code>{' '}
+                      บน Supabase โดยอัตโนมัติโดยไม่ต้องตั้งค่า CORS หรือ URL เพิ่มเติม
+                      (การค้นหาพัสดุด้านล่างใช้งานได้ทันที)
                     </span>
                   )}
                 </div>

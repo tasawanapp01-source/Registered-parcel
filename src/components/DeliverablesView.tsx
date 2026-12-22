@@ -68,8 +68,8 @@ jobs:
 
       - name: 5. Build Production Bundle (Vite + React + Tailwind)
         env:
-          VITE_SUPABASE_URL: \${{ secrets.VITE_SUPABASE_URL || 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
-          VITE_SUPABASE_PUBLISHABLE_KEY: \${{ secrets.VITE_SUPABASE_ANON_KEY || secrets.VITE_SUPABASE_PUBLISHABLE_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRmenVjcW54dm5jYmZubXR1Z2NkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ2NDk2NzAsImV4cCI6MjExMDIyNTY3MH0.IJh0qq6OYQBShuUvZYjabJFpozzB9BN4R4JEy13fIqI' }}
+          VITE_SUPABASE_URL: \${{ secrets.VITE_SUPABASE_URL || secrets.SUPABASE_URL || vars.VITE_SUPABASE_URL || vars.SUPABASE_URL || 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: \${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY || vars.VITE_SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || secrets.VITE_SUPABASE_ANON_KEY || 'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5' }}
         run: |
           npm run build
           touch dist/.nojekyll
@@ -192,8 +192,8 @@ echo         run: npm install --legacy-peer-deps ^|^| npm install --force
 echo.
 echo       - name: 5. Build Production Bundle ^(Vite + React + Tailwind^)
 echo         env:
-echo           VITE_SUPABASE_URL: \${{ secrets.VITE_SUPABASE_URL ^|^| 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
-echo           VITE_SUPABASE_PUBLISHABLE_KEY: \${{ secrets.VITE_SUPABASE_ANON_KEY ^|^| secrets.VITE_SUPABASE_PUBLISHABLE_KEY ^|^| 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRmenVjcW54dm5jYmZubXR1Z2NkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ2NDk2NzAsImV4cCI6MjExMDIyNTY3MH0.IJh0qq6OYQBShuUvZYjabJFpozzB9BN4R4JEy13fIqI' }}
+echo           VITE_SUPABASE_URL: \${{ secrets.VITE_SUPABASE_URL ^|^| secrets.SUPABASE_URL ^|^| vars.VITE_SUPABASE_URL ^|^| vars.SUPABASE_URL ^|^| 'https://dfzucqnxvncbfnmtugcd.supabase.co' }}
+echo           VITE_SUPABASE_PUBLISHABLE_KEY: \${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY ^|^| secrets.SUPABASE_PUBLISHABLE_KEY ^|^| vars.VITE_SUPABASE_PUBLISHABLE_KEY ^|^| vars.SUPABASE_PUBLISHABLE_KEY ^|^| secrets.VITE_SUPABASE_ANON_KEY ^|^| 'sb_publishable_7ItOEOro10cg2SBlK1RFHg_eV166am5' }}
 echo         run: ^|
 echo           npm run build
 echo           touch dist/.nojekyll
