@@ -9,6 +9,7 @@ import {
   ChevronRight,
   X,
   CheckCircle2,
+  Building2,
 } from 'lucide-react';
 import { useParcelSystem } from '../context/ParcelSystemContext';
 import {
@@ -24,7 +25,10 @@ import {
   isGreenHighlightTrackingNumber,
   buildStudentParcelSummaryMap,
 } from '../types/parcel';
-import { ManifestPrintPreviewModal } from './ManifestPrintPreviewModal';
+import {
+  ManifestPrintPreviewModal,
+  SEPARATE_BY_DORM_VALUE,
+} from './ManifestPrintPreviewModal';
 
 const THAI_MONTHS = [
   'มกราคม',
@@ -93,6 +97,7 @@ export const ManifestView: React.FC = () => {
   const [selectedSort, setSelectedSort] = useState<string>('STUDENT_CODE_DESC');
   const [selectedParcelIds, setSelectedParcelIds] = useState<string[]>([]);
   const [isPrintPreviewOpen, setIsPrintPreviewOpen] = useState<boolean>(false);
+  const [printPreviewInitialMode, setPrintPreviewInitialMode] = useState<string>('ALL');
 
   // วันที่สำหรับบันทึกการส่งมอบ (Default: วันนี้)
   const todayIso = useMemo(() => getRelativeDateString(0), []);
@@ -139,12 +144,13 @@ export const ManifestView: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault();
+        setPrintPreviewInitialMode(selectedDormitory);
         setIsPrintPreviewOpen(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [selectedDormitory]);
 
   // แสดงรายการพัสดุตามสถานะและวันที่รับเข้า (ก่อนกรองหอพัก เพื่อให้หน้าต่างตัวอย่างการพิมพ์สามารถสลับเลือกพิมพ์หอพักอื่นได้ทันที)
   const manifestParcelsBeforeDorm = useMemo(() => {
@@ -257,6 +263,15 @@ export const ManifestView: React.FC = () => {
     });
   }, [manifestParcelsBeforeDorm, selectedSort]);
 
+  // นับจำนวนหอพักที่มีพัสดุในชุดตัวกรองปัจจุบัน (สำหรับปุ่มพิมพ์ทุกหอพัก)
+  const dormCountInFiltered = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of sortedManifestParcelsBeforeDorm) {
+      set.add((p.dormitory || '').trim() || 'ยังไม่ระบุหอพัก');
+    }
+    return set.size;
+  }, [sortedManifestParcelsBeforeDorm]);
+
   // กรองตามหอพักที่เลือกบนหน้าหลัก
   const sortedManifestParcels = useMemo(() => {
     if (selectedDormitory === 'ALL') {
@@ -358,6 +373,12 @@ export const ManifestView: React.FC = () => {
   };
 
   const handlePrintManifest = () => {
+    setPrintPreviewInitialMode(selectedDormitory);
+    setIsPrintPreviewOpen(true);
+  };
+
+  const handlePrintAllDormitoriesSeparate = () => {
+    setPrintPreviewInitialMode(SEPARATE_BY_DORM_VALUE);
     setIsPrintPreviewOpen(true);
   };
 
@@ -490,7 +511,19 @@ export const ManifestView: React.FC = () => {
             </h1>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handlePrintAllDormitoriesSeparate}
+              className="min-h-[44px] px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md hover:shadow-lg"
+              title="กดครั้งเดียวพิมพ์แยกทุกหอพัก หอพักละ 1 ชุด"
+            >
+              <Building2 className="w-4 h-4 text-emerald-200" />
+              <span>
+                พิมพ์ใบนำส่งทุกหอพัก{dormCountInFiltered > 0 ? ` (${dormCountInFiltered} หอ)` : ''}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={handlePrintManifest}
@@ -1279,14 +1312,27 @@ export const ManifestView: React.FC = () => {
               แสดงหน้าตัวอย่างการพิมพ์แบบ HTML พร้อมเลือกการพิมพ์แบบแนวตั้งหรือแนวนอน ขนาดกระดาษ A4
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handlePrintManifest}
-            className="w-full sm:w-auto min-h-[46px] px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md hover:shadow-lg shrink-0 ml-auto"
-          >
-            <Printer className="w-5 h-5 text-emerald-400" />
-            <span>พิมพ์ใบรายการ (Print A4)</span>
-          </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto shrink-0 ml-auto">
+            <button
+              type="button"
+              onClick={handlePrintAllDormitoriesSeparate}
+              className="min-h-[46px] px-5 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md hover:shadow-lg shrink-0"
+              title="กดครั้งเดียวพิมพ์แยกทุกหอพัก หอพักละ 1 ชุด"
+            >
+              <Building2 className="w-5 h-5 text-emerald-200" />
+              <span>
+                พิมพ์ใบนำส่งทุกหอพัก{dormCountInFiltered > 0 ? ` (${dormCountInFiltered} หอ)` : ''}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintManifest}
+              className="min-h-[46px] px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold rounded-xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md hover:shadow-lg shrink-0"
+            >
+              <Printer className="w-5 h-5 text-emerald-400" />
+              <span>พิมพ์ใบรายการ (Print A4)</span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -1299,12 +1345,20 @@ export const ManifestView: React.FC = () => {
         allParcels={parcels}
         availableDormitories={availableDormitories}
         dormitory={selectedDormitory}
+        initialDormitoryMode={printPreviewInitialMode}
         activeTheme={activeTheme}
         printDateDisplay={todayThaiDisplay}
+        selectedStatus={selectedStatus}
+        onStatusChange={setSelectedStatus}
+        statusFilterOptions={MANIFEST_STATUS_FILTERS}
         selectedStatusLabel={
           MANIFEST_STATUS_FILTERS.find((s) => s.value === selectedStatus)?.label || selectedStatus
         }
         selectedDate={selectedDate}
+        onDateChange={setSelectedDate}
+        selectedSort={selectedSort}
+        onSortChange={setSelectedSort}
+        sortOptions={MANIFEST_SORT_OPTIONS}
         selectedSortLabel={
           MANIFEST_SORT_OPTIONS.find((s) => s.value === selectedSort)?.label.split(' [')[0] || ''
         }

@@ -1577,13 +1577,21 @@ const AppContent: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    if (currentMember && typeof window !== 'undefined') {
+      if (window.location.hash === '#login' || window.location.hash === '#search') {
+        window.history.replaceState(null, '', '#inbound');
+      }
+    }
+  }, [currentMember]);
+
   if (!currentMember) {
     if (publicView === 'search') {
       return <PublicParcelSearchView onGoToLogin={openLogin} />;
     }
     return <LoginView onOpenPublicSearch={openPublicSearch} />;
   }
-  return <MainWorkspace currentMember={currentMember} />;
+  return <MainWorkspace key={currentMember.memberId} currentMember={currentMember} />;
 };
 
 export default function App() {

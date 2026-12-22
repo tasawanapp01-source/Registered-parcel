@@ -6,6 +6,14 @@ import {
   ZoomIn,
   ZoomOut,
   Building2,
+  Calendar as CalendarIcon,
+  Filter,
+  LayoutTemplate,
+  SlidersHorizontal,
+  PenLine,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import {
   Parcel,
@@ -17,10 +25,20 @@ import {
   formatParcelRegistrationDateTime,
   isGreenHighlightTrackingNumber,
   buildStudentParcelSummaryMap,
+  getRelativeDateString,
 } from '../types/parcel';
 
 export type PrintOrientation = 'portrait' | 'landscape';
-export type RowDensity = 'normal' | 'compact';
+export type RowDensity = 'normal' | 'compact' | 'comfortable';
+export type PrintFontSize = 'small' | 'normal' | 'large';
+export type PrintMarginPreset = 'narrow' | 'normal' | 'wide';
+
+export interface PrintFilterOption {
+  value: string;
+  label: string;
+}
+
+export const SEPARATE_BY_DORM_VALUE = 'SEPARATE_BY_DORM';
 
 interface ManifestPrintPreviewModalProps {
   isOpen: boolean;
@@ -30,10 +48,18 @@ interface ManifestPrintPreviewModalProps {
   allParcels?: Parcel[];
   availableDormitories?: string[];
   dormitory: string;
+  initialDormitoryMode?: string;
   activeTheme: DormitoryTheme;
   printDateDisplay: string;
+  selectedStatus?: string;
+  onStatusChange?: (status: string) => void;
+  statusFilterOptions?: PrintFilterOption[];
   selectedStatusLabel: string;
   selectedDate?: string;
+  onDateChange?: (date: string) => void;
+  selectedSort?: string;
+  onSortChange?: (sort: string) => void;
+  sortOptions?: PrintFilterOption[];
   selectedSortLabel?: string;
 }
 
@@ -49,15 +75,70 @@ interface PageChunk {
   startIndex: number;
 }
 
-const SEPARATE_BY_DORM_VALUE = 'SEPARATE_BY_DORM';
+const MM_TO_PX = 3.7795275591;
 
-// A4 printable area at 96dpi with 5mm top/bottom and 6mm left/right margins:
-// Portrait: 210mm x 297mm -> 198mm x 287mm (~748px x 1085px usable, 1078px safe)
-// Landscape: 297mm x 210mm -> 285mm x 200mm (~1077px x 756px usable, 749px safe)
-const PRINT_WIDTH_PX_PORTRAIT = 748;
-const PRINT_WIDTH_PX_LANDSCAPE = 1077;
-const PRINT_HEIGHT_PX_PORTRAIT = 1078;
-const PRINT_HEIGHT_PX_LANDSCAPE = 749;
+const THAI_MONTHS = [
+  'มกราคม',
+  'กุมภาพันธ์',
+  'มีนาคม',
+  'เมษายน',
+  'พฤษภาคม',
+  'มิถุนายน',
+  'กรกฎาคม',
+  'สิงหาคม',
+  'กันยายน',
+  'ตุลาคม',
+  'พฤศจิกายน',
+  'ธันวาคม',
+];
+
+const THAI_WEEKDAYS = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+
+function formatThaiDateDisplay(isoDateStr: string): string {
+  if (!isoDateStr) return '';
+  const parts = isoDateStr.split('-');
+  if (parts.length !== 3) return isoDateStr;
+  const yearAD = parseInt(parts[0], 10);
+  const monthIdx = parseInt(parts[1], 10) - 1;
+  const day = parseInt(parts[2], 10);
+  if (isNaN(yearAD) || isNaN(monthIdx) || isNaN(day) || !THAI_MONTHS[monthIdx]) {
+    return isoDateStr;
+  }
+  return `${day} ${THAI_MONTHS[monthIdx]} ${yearAD + 543}`;
+}
+
+const MARGIN_CONFIG: Record<
+  PrintMarginPreset,
+  { label: string; vMm: number; hMm: number }
+> = {
+  narrow: { label: 'แคบ (5 มม.)', vMm: 5, hMm: 6 },
+  normal: { label: 'ปกติ (10 มม.)', vMm: 10, hMm: 10 },
+  wide: { label: 'กว้าง (15 มม.)', vMm: 15, hMm: 14 },
+};
+
+const FONT_SIZE_CONFIG: Record<
+  PrintFontSize,
+  { label: string; tableClassPortrait: string; tableClassLandscape: string; headClass: string }
+> = {
+  small: {
+    label: 'เล็ก',
+    tableClassPortrait: 'text-[9px]',
+    tableClassLandscape: 'text-[9.5px]',
+    headClass: 'text-[9px]',
+  },
+  normal: {
+    label: 'ปกติ',
+    tableClassPortrait: 'text-[10px]',
+    tableClassLandscape: 'text-[10.5px]',
+    headClass: 'text-[10px]',
+  },
+  large: {
+    label: 'ใหญ่',
+    tableClassPortrait: 'text-[11px]',
+    tableClassLandscape: 'text-[11.5px]',
+    headClass: 'text-[10.5px]',
+  },
+};
 
 function buildFallbackChunks(parcels: Parcel[], perPage: number): PageChunk[] {
   if (parcels.length === 0) {
@@ -81,25 +162,76 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
   allParcels,
   availableDormitories,
   dormitory,
+  initialDormitoryMode,
   printDateDisplay,
+  selectedStatus,
+  onStatusChange,
+  statusFilterOptions,
   selectedStatusLabel,
   selectedDate,
+  onDateChange,
+  selectedSort,
+  onSortChange,
+  sortOptions,
   selectedSortLabel,
 }) => {
   const [orientation, setOrientation] = useState<PrintOrientation>('portrait');
   const [density, setDensity] = useState<RowDensity>('compact');
+  const [fontSize, setFontSize] = useState<PrintFontSize>('normal');
+  const [marginPreset, setMarginPreset] = useState<PrintMarginPreset>('narrow');
+  const [showSignatureFooter, setShowSignatureFooter] = useState<boolean>(true);
+  const [showLayoutPanel, setShowLayoutPanel] = useState<boolean>(true);
   const [zoomLevel, setZoomLevel] = useState<number>(100);
-  const [printDormitory, setPrintDormitory] = useState<string>(dormitory || 'ALL');
+  const [printDormitory, setPrintDormitory] = useState<string>(
+    initialDormitoryMode || dormitory || 'ALL'
+  );
   const [measuredChunksByGroup, setMeasuredChunksByGroup] = useState<Record<string, PageChunk[]>>({});
 
   const measureRootRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLElement | null>(null);
+  const calendarContainerRef = useRef<HTMLDivElement | null>(null);
+  const todayIso = useMemo(() => getRelativeDateString(0), []);
 
-  // ซิงค์ค่าหอพักเริ่มต้นเมื่อเปิดหน้าต่างตัวอย่างการพิมพ์
+  const [isThaiCalendarOpen, setIsThaiCalendarOpen] = useState<boolean>(false);
+  const [calViewYearAD, setCalViewYearAD] = useState<number>(() => new Date().getFullYear());
+  const [calViewMonth, setCalViewMonth] = useState<number>(() => new Date().getMonth());
+
+  const calendarDays = useMemo(() => {
+    const firstDayOfWeek = new Date(calViewYearAD, calViewMonth, 1).getDay();
+    const daysInMonth = new Date(calViewYearAD, calViewMonth + 1, 0).getDate();
+    const cells: (number | null)[] = [];
+    for (let i = 0; i < firstDayOfWeek; i++) cells.push(null);
+    for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+    return cells;
+  }, [calViewYearAD, calViewMonth]);
+
+  const yearOptionsAD = useMemo(() => {
+    const currentYear = new Date().getFullYear();
+    const years: number[] = [];
+    for (let y = currentYear - 3; y <= currentYear + 2; y++) years.push(y);
+    return years;
+  }, []);
+
+  useEffect(() => {
+    if (!isThaiCalendarOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        calendarContainerRef.current &&
+        !calendarContainerRef.current.contains(e.target as Node)
+      ) {
+        setIsThaiCalendarOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isThaiCalendarOpen]);
+
+  // ซิงค์โหมดการเลือกหอพักเมื่อเปิดหน้าต่างตัวอย่างการพิมพ์
   useEffect(() => {
     if (isOpen) {
-      setPrintDormitory(dormitory || 'ALL');
+      setPrintDormitory(initialDormitoryMode || dormitory || 'ALL');
     }
-  }, [isOpen, dormitory]);
+  }, [isOpen, dormitory, initialDormitoryMode]);
 
   const sourceParcels = useMemo(() => {
     return allStatusFilteredParcels ?? parcels;
@@ -198,19 +330,35 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
   }, [printDormitory, sourceParcels]);
 
   const isLandscape = orientation === 'landscape';
+  const activeMargin = MARGIN_CONFIG[marginPreset];
+  const activeFont = FONT_SIZE_CONFIG[fontSize];
 
-  // คำนวณการแบ่งหน้าอัตโนมัติตามความสูงจริงของแต่ละแถวใน A4 เพื่อไม่ให้ล้นหน้าและพิมพ์ซ้ำหัวกระดาษได้ครบทุกหน้า
+  const pageWidthMm = isLandscape ? 297 : 210;
+  const pageHeightMm = isLandscape ? 210 : 297;
+  const pageWidthPx = Math.round(pageWidthMm * MM_TO_PX);
+  const pageHeightPx = Math.round(pageHeightMm * MM_TO_PX);
+  const padVPx = Math.round(activeMargin.vMm * MM_TO_PX);
+  const padHPx = Math.round(activeMargin.hMm * MM_TO_PX);
+  const printableWidthPx = pageWidthPx - padHPx * 2;
+  const printableHeightPx = Math.round((pageHeightMm - activeMargin.vMm * 2 - 2) * MM_TO_PX);
+  const printPageMaxHeightMm = pageHeightMm - activeMargin.vMm * 2 - 1;
+
+  // คำนวณการแบ่งหน้าอัตโนมัติตามความสูงจริงของแต่ละแถว + กล่องลงนามท้ายชุด
   useLayoutEffect(() => {
     if (!isOpen) return;
     const root = measureRootRef.current;
     if (!root) return;
 
-    const printableHeight = isLandscape ? PRINT_HEIGHT_PX_LANDSCAPE : PRINT_HEIGHT_PX_PORTRAIT;
     const topBarEl = root.querySelector('[data-measure="top-bar"]') as HTMLElement | null;
     const theadEl = root.querySelector('[data-measure="thead"]') as HTMLElement | null;
+    const signFooterEl = root.querySelector('[data-measure="sign-footer"]') as HTMLElement | null;
 
     const topBarHeight = topBarEl ? topBarEl.getBoundingClientRect().height + 4 : 22;
     const theadHeight = theadEl ? theadEl.getBoundingClientRect().height : 30;
+    const signFooterHeight =
+      showSignatureFooter && signFooterEl
+        ? signFooterEl.getBoundingClientRect().height + 10
+        : 0;
 
     const nextMap: Record<string, PageChunk[]> = {};
 
@@ -220,10 +368,9 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
       ) as HTMLElement | null;
       const headerHeight = headerEl ? headerEl.getBoundingClientRect().height + 6 : 60;
 
-      // เว้นระยะเผื่อ 6px ป้องกันการปัดเศษของเบราว์เซอร์ดันขึ้นหน้าใหม่โดยไม่ตั้งใจ
       const availableBodyHeight = Math.max(
-        140,
-        printableHeight - topBarHeight - headerHeight - theadHeight - 6
+        120,
+        printableHeightPx - topBarHeight - headerHeight - theadHeight - 8
       );
 
       if (group.parcels.length === 0) {
@@ -245,9 +392,17 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
           ? rowEl.getBoundingClientRect().height
           : density === 'compact'
           ? 30
+          : density === 'comfortable'
+          ? 44
           : 38;
 
-        if (currentParcels.length > 0 && currentHeight + rowHeight > availableBodyHeight) {
+        const isLastItem = idx === group.parcels.length - 1;
+        const extraFooterNeeded = isLastItem ? signFooterHeight : 0;
+
+        if (
+          currentParcels.length > 0 &&
+          currentHeight + rowHeight + extraFooterNeeded > availableBodyHeight
+        ) {
           chunks.push({
             parcels: currentParcels,
             startIndex: currentStartIndex,
@@ -298,19 +453,33 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
       }
       return nextMap;
     });
-  }, [isOpen, orientation, density, manifestGroups, isLandscape, studentParcelSummaryMap]);
+  }, [
+    isOpen,
+    orientation,
+    density,
+    fontSize,
+    marginPreset,
+    showSignatureFooter,
+    manifestGroups,
+    printableHeightPx,
+    studentParcelSummaryMap,
+  ]);
 
-  // ปิดด้วยปุ่ม Escape
+  // ปิดปฏิทินหรือหน้าต่างตัวอย่างด้วยปุ่ม Escape
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (isThaiCalendarOpen) {
+          setIsThaiCalendarOpen(false);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isThaiCalendarOpen, onClose]);
 
   // ล็อค scroll ของ body เมื่อเปิด modal
   useEffect(() => {
@@ -328,46 +497,74 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
 
   const fallbackPerPage = isLandscape
     ? density === 'compact'
-      ? 18
-      : 15
+      ? 16
+      : density === 'comfortable'
+      ? 11
+      : 13
     : density === 'compact'
-    ? 27
-    : 22;
+    ? 25
+    : density === 'comfortable'
+    ? 17
+    : 20;
 
-  const resolvedPages = manifestGroups.flatMap((group) => {
+  const resolvedPages = manifestGroups.flatMap((group, groupIdx) => {
     const chunks =
       measuredChunksByGroup[group.key] ||
       buildFallbackChunks(group.parcels, fallbackPerPage);
     const totalPagesInGroup = chunks.length;
     return chunks.map((chunk, pageIndexInGroup) => ({
       group,
+      groupIdx,
+      totalGroups: manifestGroups.length,
       chunk,
       pageNumber: pageIndexInGroup + 1,
       totalPages: totalPagesInGroup,
+      isFirstPageOfGroup: pageIndexInGroup === 0,
+      isLastPageOfGroup: pageIndexInGroup === totalPagesInGroup - 1,
       pageKey: `${group.key}::page-${pageIndexInGroup + 1}`,
     }));
   });
 
   const totalDisplayedParcels = manifestGroups.reduce((sum, g) => sum + g.parcels.length, 0);
   const totalPagesCount = resolvedPages.length;
+  const isSeparateMode = printDormitory === SEPARATE_BY_DORM_VALUE;
+  const separateDormCount = manifestGroups.filter((g) => g.parcels.length > 0).length;
 
   const currentDormSummaryText =
     printDormitory === 'ALL'
       ? 'ทุกหอพักรวมกัน'
-      : printDormitory === SEPARATE_BY_DORM_VALUE
-      ? `พิมพ์แยกทีละหอพัก (${manifestGroups.length} หอ)`
+      : isSeparateMode
+      ? `พิมพ์แยกทีละหอพัก (${separateDormCount} ชุด · 1 ชุด/หอ)`
       : `${getDormitoryTheme(printDormitory).name} (${getDormitoryTheme(printDormitory).basketCode})`;
 
   const handlePrint = () => {
     window.print();
   };
 
-  // Helper แสดงตาราง (ใช้ร่วมกันทั้งหน้าจริงและตัววัดความสูง)
+  const handleJumpToGroup = (groupKey: string) => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const target = container.querySelector(
+      `[data-preview-group-start="${CSS.escape(groupKey)}"]`
+    ) as HTMLElement | null;
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const cellPy =
+    density === 'compact'
+      ? 'py-1'
+      : density === 'comfortable'
+      ? 'py-2.5'
+      : 'py-1.5';
+
+  // Helper แสดงหัวตาราง
   const renderTableHeader = () =>
     isLandscape ? (
       <thead
         data-measure="thead"
-        className="table-header-group border-y-2 border-slate-900 bg-slate-100 text-slate-900 font-bold text-[10.5px]"
+        className={`table-header-group border-y-2 border-slate-900 bg-slate-100 text-slate-900 font-bold ${activeFont.headClass}`}
       >
         <tr className="border-y-2 border-slate-900 bg-slate-100">
           <th className="py-1.5 px-1 border border-slate-400 text-center align-middle w-[4%] bg-slate-100 font-bold text-slate-900">ลำดับ</th>
@@ -389,7 +586,7 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
     ) : (
       <thead
         data-measure="thead"
-        className="table-header-group border-y-2 border-slate-900 bg-slate-100 text-slate-900 font-bold text-[10px]"
+        className={`table-header-group border-y-2 border-slate-900 bg-slate-100 text-slate-900 font-bold ${activeFont.headClass}`}
       >
         <tr className="border-y-2 border-slate-900 bg-slate-100">
           <th className="py-1.5 px-1 border border-slate-400 text-center align-middle w-[5%] bg-slate-100 font-bold text-slate-900">ลำดับ</th>
@@ -420,7 +617,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
     const isInfirmary = p.status === 'ติดต่องานพยาบาล';
     const isGreenTracking = isGreenHighlightTrackingNumber(p.trackingNumber, p);
     const isRdCategory = Boolean(p.category?.trim().toUpperCase().endsWith('-RD'));
-    const cellPy = density === 'compact' ? 'py-1' : 'py-1.5';
     const recordedDate = isSigned
       ? formatThaiSlashDate(p.deliveredDate || p.receivedDate || p.updatedAt)
       : '';
@@ -452,7 +648,7 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
                 WebkitPrintColorAdjust: 'exact',
                 printColorAdjust: 'exact',
               }}
-              className={`font-mono font-bold tabular-nums truncate font-extrabold ${
+              className={`font-mono tabular-nums truncate font-extrabold ${
                 isLegalHold
                   ? 'text-red-600 font-black print-legal-tracking'
                   : isGreenTracking
@@ -473,7 +669,7 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             <div className="font-bold text-slate-900 truncate">
               <span>{p.studentFullName}</span>
               {p.nickname && <span className="text-slate-600 font-normal ml-1">({p.nickname})</span>}
-              {p.gradeRoom && <span className="text-slate-500 font-normal text-[10px] ml-1.5">ชั้น {p.gradeRoom}</span>}
+              {p.gradeRoom && <span className="text-slate-500 font-normal text-[9.5px] ml-1.5">ชั้น {p.gradeRoom}</span>}
             </div>
             {studentParcelSummaryMap.get(p.id) && (
               <div
@@ -493,7 +689,7 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             >
               {p.category}
             </div>
-            <div className="text-[9px] sm:text-[9.5px] leading-tight mt-0.5">
+            <div className="text-[9px] leading-tight mt-0.5">
               <span
                 style={{ color: '#166534', WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
                 className="font-bold text-emerald-800 print-reg-date-time font-mono"
@@ -553,7 +749,7 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
               WebkitPrintColorAdjust: 'exact',
               printColorAdjust: 'exact',
             }}
-            className={`font-mono font-bold tabular-nums truncate font-extrabold ${
+            className={`font-mono tabular-nums truncate font-extrabold ${
               isLegalHold
                 ? 'text-red-600 font-black print-legal-tracking'
                 : isGreenTracking
@@ -568,11 +764,14 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
         <td className={`${cellPy} px-1 border border-slate-300 text-center font-mono font-semibold text-slate-900 tabular-nums`}>
           {formatStudentCode(p.studentCode)}
         </td>
-        <td className={`${cellPy} px-2 border border-slate-300 leading-tight`} title={`${p.studentFullName} ${p.nickname ? `(${p.nickname})` : ''} ชั้น ${p.gradeRoom}`}>
+        <td
+          className={`${cellPy} px-2 border border-slate-300 leading-tight`}
+          title={`${p.studentFullName} ${p.nickname ? `(${p.nickname})` : ''} ชั้น ${p.gradeRoom}`}
+        >
           <div className="font-bold text-slate-900 truncate">
             <span>{p.studentFullName}</span>
             {p.nickname && <span className="text-slate-600 font-normal ml-1">({p.nickname})</span>}
-            {p.gradeRoom && <span className="text-slate-500 font-normal text-[9.5px] ml-1">ชั้น {p.gradeRoom}</span>}
+            {p.gradeRoom && <span className="text-slate-500 font-normal text-[9px] ml-1">ชั้น {p.gradeRoom}</span>}
           </div>
           {studentParcelSummaryMap.get(p.id) && (
             <div
@@ -592,7 +791,7 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
           >
             {p.category}
           </div>
-          <div className="text-[8.5px] sm:text-[9.5px] leading-tight mt-0.5">
+          <div className="text-[8.5px] leading-tight mt-0.5">
             <span
               style={{ color: '#166534', WebkitPrintColorAdjust: 'exact', printColorAdjust: 'exact' }}
               className="font-bold text-emerald-800 print-reg-date-time font-mono"
@@ -652,18 +851,21 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
           <h1 className="text-base sm:text-[17px] font-extrabold text-slate-900 tracking-tight leading-snug">
             ใบรายการนำส่งและลงนามรับพัสดุนักเรียนประจำหอพัก
           </h1>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-slate-600 font-mono">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-600 font-mono">
             <span>วันที่พิมพ์: <strong className="text-slate-900">{printDateDisplay}</strong></span>
-            {selectedDate && (
-              <span>· รับเข้า: <strong className="text-slate-900">{formatThaiSlashDate(selectedDate)}</strong></span>
-            )}
+            <span>
+              · รับเข้า:{' '}
+              <strong className="text-slate-900">
+                {selectedDate ? formatThaiSlashDate(selectedDate) : 'ทุกวัน'}
+              </strong>
+            </span>
             {selectedStatusLabel && (
-              <span>· ตัวกรอง: <strong className="text-slate-900">{selectedStatusLabel}</strong></span>
+              <span>· สถานะ: <strong className="text-slate-900">{selectedStatusLabel}</strong></span>
             )}
             {selectedSortLabel && (
               <span>· เรียงตาม: <strong className="text-slate-900">{selectedSortLabel}</strong></span>
             )}
-            <span>· รวมทั้งหมด <strong className="text-slate-900">{group.parcels.length}</strong> รายการ</span>
+            <span>· รวม <strong className="text-slate-900">{group.parcels.length}</strong> ชิ้น</span>
             <span>
               (เซ็นแล้ว {signedCount} / รอเซ็น {unsignedCount}
               {infirmaryCount > 0 ? `, งานพยาบาล ${infirmaryCount}` : ''}
@@ -672,7 +874,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
           </div>
         </div>
 
-        {/* ป้ายแสดงหอพักและรหัสตะกร้าสี (ใส่สีตะกร้าหอพัก) */}
         <div
           className={`dorm-basket-badge border-2 ${group.theme.borderClass} ${group.theme.bgClass} rounded-lg px-2.5 py-1 text-right shrink-0 shadow-2xs`}
           style={{
@@ -702,6 +903,57 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
     );
   };
 
+  const renderSignatureFooter = (group: ManifestPrintGroup, measureAttr?: string) => {
+    const signedCount = group.parcels.filter((p) => p.status === 'ส่งมอบสำเร็จ').length;
+    const unsignedCount = group.parcels.length - signedCount;
+    const legalHoldCount = group.parcels.filter((p) => p.status === 'ติดนิติการ').length;
+
+    return (
+      <footer
+        data-measure={measureAttr}
+        className="mt-auto pt-2.5 border-t border-slate-400 shrink-0 break-inside-avoid print-sign-footer"
+      >
+        <div className="grid grid-cols-3 gap-3 text-[10px] text-slate-800">
+          <div className="text-center space-y-1">
+            <div className="font-bold text-slate-900">ผู้ส่งมอบพัสดุ (เจ้าหน้าที่ห้องพัสดุ)</div>
+            <div className="pt-5 border-b border-dotted border-slate-500 mx-3" />
+            <div className="text-[9px] text-slate-600">(...........................................)</div>
+            <div className="text-[9px] text-slate-500">วันที่ ....... / ....... / ...........</div>
+          </div>
+
+          <div className="text-center space-y-1">
+            <div className="font-bold text-slate-900">
+              ผู้รับมอบพัสดุ ({group.dormitory === 'ALL' ? 'ครูหอพัก/ตัวแทน' : group.theme.name})
+            </div>
+            <div className="pt-5 border-b border-dotted border-slate-500 mx-3" />
+            <div className="text-[9px] text-slate-600">(...........................................)</div>
+            <div className="text-[9px] text-slate-500">วันที่ ....... / ....... / ...........</div>
+          </div>
+
+          <div className="border border-slate-300 rounded-lg p-2 bg-slate-50 flex flex-col justify-center gap-0.5 text-left">
+            <div className="font-bold text-slate-900 text-[9.5px] border-b border-slate-300 pb-0.5 mb-0.5 truncate">
+              สรุปชุด: {group.dormitory === 'ALL' ? 'ทุกหอพักรวม' : group.theme.name}
+            </div>
+            <div className="flex justify-between text-[9.5px]">
+              <span>พัสดุทั้งหมด:</span>
+              <strong className="font-mono">{group.parcels.length} ชิ้น</strong>
+            </div>
+            <div className="flex justify-between text-[9.5px]">
+              <span>เซ็นแล้ว / รอเซ็น:</span>
+              <strong className="font-mono">{signedCount} / {unsignedCount}</strong>
+            </div>
+            {legalHoldCount > 0 && (
+              <div className="flex justify-between text-[9.5px] text-red-700 font-semibold">
+                <span>ติดนิติการ:</span>
+                <strong className="font-mono">{legalHoldCount} ชิ้น</strong>
+              </div>
+            )}
+          </div>
+        </div>
+      </footer>
+    );
+  };
+
   return createPortal(
     <div
       role="dialog"
@@ -714,7 +966,7 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
         @media print {
           @page {
             size: A4 ${orientation};
-            margin: 5mm 6mm;
+            margin: ${activeMargin.vMm}mm ${activeMargin.hMm}mm;
           }
           html, body {
             background-color: #FFFFFF !important;
@@ -764,9 +1016,9 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             margin: 0 !important;
             width: 100% !important;
             max-width: 100% !important;
-            height: ${isLandscape ? '199mm' : '286mm'} !important;
+            height: ${printPageMaxHeightMm}mm !important;
             min-height: 0 !important;
-            max-height: ${isLandscape ? '199mm' : '286mm'} !important;
+            max-height: ${printPageMaxHeightMm}mm !important;
             display: flex !important;
             flex-direction: column !important;
             box-sizing: border-box !important;
@@ -791,7 +1043,13 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             print-color-adjust: exact !important;
           }
 
-          /* ตารางรายการพัสดุ */
+          .print-sign-footer {
+            break-inside: avoid !important;
+            page-break-inside: avoid !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+
           table {
             width: 100% !important;
             max-width: 100% !important;
@@ -803,7 +1061,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             border: 1px solid #000000 !important;
           }
 
-          /* ใส่สีหัวตาราง */
           thead {
             display: table-header-group !important;
           }
@@ -828,7 +1085,6 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             print-color-adjust: exact !important;
           }
 
-          /* เนื้อหาตาราง และสีไฮไลท์สถานะแถว */
           tbody {
             display: table-row-group !important;
             background-color: #FFFFFF !important;
@@ -938,13 +1194,14 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
       <div
         ref={measureRootRef}
         aria-hidden="true"
-        style={{
-          width: isLandscape ? `${PRINT_WIDTH_PX_LANDSCAPE}px` : `${PRINT_WIDTH_PX_PORTRAIT}px`,
-        }}
+        style={{ width: `${printableWidthPx}px` }}
         className="no-print fixed -left-[99999px] top-0 pointer-events-none opacity-0 bg-white text-slate-900"
       >
-        <div data-measure="top-bar" className="flex items-center justify-between gap-2 mb-1 pb-1 border-b border-slate-200 text-xs font-mono">
-          <span className="text-[10.5px] font-semibold text-slate-600">ใบนำส่ง</span>
+        <div
+          data-measure="top-bar"
+          className="flex items-center justify-between gap-2 mb-1 pb-1 border-b border-slate-200 text-xs font-mono"
+        >
+          <span className="text-[10.5px] font-semibold text-slate-600">ชุดที่ 1/1 · ใบนำส่ง</span>
           <span className="font-extrabold text-xs tabular-nums px-2 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-900">
             หน้าที่ 1 / 1
           </span>
@@ -958,7 +1215,11 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
 
         <table className="w-full table-fixed border-collapse text-left border border-slate-400 bg-white">
           {renderTableHeader()}
-          <tbody className={isLandscape ? 'table-row-group text-[10.5px]' : 'table-row-group text-[10px]'}>
+          <tbody
+            className={`table-row-group ${
+              isLandscape ? activeFont.tableClassLandscape : activeFont.tableClassPortrait
+            }`}
+          >
             {manifestGroups.flatMap((group) =>
               group.parcels.map((p, idx) =>
                 renderParcelRow(
@@ -971,13 +1232,15 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
             )}
           </tbody>
         </table>
+
+        {manifestGroups[0] && renderSignatureFooter(manifestGroups[0], 'sign-footer')}
       </div>
 
-      {/* แถบเครื่องมือควบคุมการพิมพ์ (Toolbar) - ซ่อนอัตโนมัติเมื่อพิมพ์ด้วย class no-print */}
-      <header className="no-print bg-white border-b border-slate-200 px-4 py-3 shrink-0 text-slate-900 shadow-xs">
-        <div className="max-w-7xl mx-auto flex flex-col gap-2.5">
-          {/* แถวที่ 1: ข้อมูลหัวเรื่อง & สรุป */}
-          <div className="flex items-center justify-between gap-3 w-full">
+      {/* แถบเครื่องมือควบคุมการพิมพ์ (Toolbar) - ซ่อนอัตโนมัติเมื่อพิมพ์ */}
+      <header className="no-print bg-white border-b border-slate-200 px-4 py-2.5 shrink-0 text-slate-900 shadow-xs">
+        <div className="max-w-[1400px] mx-auto flex flex-col gap-2">
+          {/* แถวที่ 1: หัวเรื่อง + ปุ่มหลัก */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 w-full">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700 shrink-0">
                 <Printer className="w-4 h-4" />
@@ -990,190 +1253,556 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
                   <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
                     A4 {isLandscape ? 'แนวนอน' : 'แนวตั้ง'}
                   </span>
+                  {isSeparateMode && (
+                    <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                      แยก {separateDormCount} ชุด
+                    </span>
+                  )}
                   <span className="px-2 py-0.5 text-[10px] font-mono font-bold rounded bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
                     {totalPagesCount} หน้า
                   </span>
                 </div>
-                <p className="text-xs text-slate-500 truncate">
-                  {currentDormSummaryText} · รวม {totalDisplayedParcels} ชิ้น · ขอบกระดาษ บน/ล่าง 5 มม. ซ้าย/ขวา 6 มม. · พิมพ์ซ้ำหัวกระดาษทุกหน้า
+                <p className="text-[11px] text-slate-500 truncate">
+                  {currentDormSummaryText} · รวม {totalDisplayedParcels} ชิ้น · ขอบกระดาษ {activeMargin.vMm}/{activeMargin.hMm} มม.
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer shrink-0"
-              aria-label="ปิดหน้าต่างตัวอย่าง"
-              title="ปิด (Esc)"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          {/* แถวที่ 2: ตัวเลือกเลือกพิมพ์หอพัก + แผงควบคุมการพิมพ์ทั้งหมด */}
-          <div className="flex flex-wrap items-center justify-between gap-2 w-full pt-2 border-t border-slate-100">
-            {/* ตัวเลือกเลือกพิมพ์หอพัก */}
-            <div className="flex items-center gap-2 bg-emerald-50/70 border border-emerald-200 rounded-xl px-2.5 py-1">
-              <Building2 className="w-4 h-4 text-emerald-700 shrink-0" />
-              <label
-                htmlFor="print-dorm-select"
-                className="text-xs font-bold text-emerald-950 whitespace-nowrap"
+            <div className="flex items-center gap-2 shrink-0 ml-auto">
+              <button
+                type="button"
+                onClick={() => setShowLayoutPanel((v) => !v)}
+                className={`min-h-[36px] px-3 py-1.5 text-xs font-semibold rounded-xl border transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  showLayoutPanel
+                    ? 'bg-slate-100 border-slate-300 text-slate-900'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
               >
-                เลือกพิมพ์หอพัก:
-              </label>
-              <select
-                id="print-dorm-select"
-                value={printDormitory}
-                onChange={(e) => setPrintDormitory(e.target.value)}
-                className="bg-white border border-emerald-300 rounded-lg px-2.5 py-1 text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-600 cursor-pointer max-w-[260px]"
-              >
-                <option value="ALL">
-                  ทุกหอพักรวมกัน ({sourceParcels.length} ชิ้น)
-                </option>
-                <option value={SEPARATE_BY_DORM_VALUE}>
-                  พิมพ์แยกทีละหอพัก (ทุกหอ · {sourceParcels.length} ชิ้น)
-                </option>
-                {dormitoryOptions.map((dormName) => {
-                  const count = dormCountMap.get(dormName) || 0;
-                  const theme = getDormitoryTheme(dormName);
-                  return (
-                    <option key={dormName} value={dormName}>
-                      {dormName} ({theme.basketCode}) · {count} ชิ้น
-                    </option>
-                  );
-                })}
-                {(dormCountMap.get('ยังไม่ระบุหอพัก') || 0) > 0 && (
-                  <option value="ยังไม่ระบุหอพัก">
-                    ยังไม่ระบุหอพัก · {dormCountMap.get('ยังไม่ระบุหอพัก')} ชิ้น
-                  </option>
-                )}
-              </select>
-            </div>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">ตัวกรอง & จัดหน้า</span>
+              </button>
 
-            <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
-              {/* เลือกลักษณะการพิมพ์: แนวตั้ง / แนวนอน */}
-              <div className="flex items-center bg-slate-100 border border-slate-200 rounded-xl p-1 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setOrientation('portrait')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    !isLandscape
-                      ? 'bg-white text-emerald-700 shadow-xs border border-slate-200/60'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                  }`}
-                  title="พิมพ์แบบแนวตั้ง กระดาษ A4 (210 × 297 มม.)"
-                >
-                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="5" y="2" width="14" height="20" rx="2" />
-                  </svg>
-                  <span>แนวตั้ง (Portrait)</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setOrientation('landscape')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                    isLandscape
-                      ? 'bg-white text-emerald-700 shadow-xs border border-slate-200/60'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                  }`}
-                  title="พิมพ์แบบแนวนอน กระดาษ A4 (297 × 210 มม.)"
-                >
-                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                    <rect x="2" y="5" width="20" height="14" rx="2" />
-                  </svg>
-                  <span>แนวนอน (Landscape)</span>
-                </button>
-              </div>
-
-              {/* ความหนาแน่นตาราง */}
-              <div className="flex items-center bg-slate-100 border border-slate-200 rounded-xl p-1 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setDensity('compact')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                    density === 'compact'
-                      ? 'bg-white text-emerald-700 font-bold shadow-xs border border-slate-200/60'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                  }`}
-                  title="โหมดกะทัดรัด (แนะนำ): ประหยัดกระดาษ"
-                >
-                  ประหยัดหน้า (กะทัดรัด)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDensity('normal')}
-                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                    density === 'normal'
-                      ? 'bg-white text-slate-900 font-bold shadow-xs border border-slate-200/60'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
-                  }`}
-                  title="ระยะบรรทัดปกติ"
-                >
-                  ขนาดปกติ
-                </button>
-              </div>
-
-              {/* ปรับสัดส่วนการมองเห็น */}
-              <div className="flex items-center bg-slate-100 border border-slate-200 rounded-xl px-2 py-1 gap-1.5 text-xs text-slate-700">
-                <button
-                  type="button"
-                  onClick={() => setZoomLevel((z) => Math.max(50, z - 10))}
-                  disabled={zoomLevel <= 50}
-                  className="p-1 text-slate-500 hover:text-slate-800 disabled:opacity-40 cursor-pointer"
-                  title="ลดขนาดตัวอย่าง"
-                  aria-label="ลดขนาดตัวอย่าง"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span className="font-mono font-bold w-16 text-center text-slate-800">ซูม {zoomLevel}%</span>
-                <button
-                  type="button"
-                  onClick={() => setZoomLevel((z) => Math.min(130, z + 10))}
-                  disabled={zoomLevel >= 130}
-                  className="p-1 text-slate-500 hover:text-slate-800 disabled:opacity-40 cursor-pointer"
-                  title="เพิ่มขนาดตัวอย่าง"
-                  aria-label="เพิ่มขนาดตัวอย่าง"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setZoomLevel(100)}
-                  className="px-1.5 py-0.5 text-[10px] bg-white hover:bg-slate-50 rounded text-slate-700 border border-slate-200 cursor-pointer ml-0.5 font-medium shadow-2xs"
-                  title="รีเซ็ตเป็น 100%"
-                >
-                  100%
-                </button>
-              </div>
-
-              {/* ปุ่มสั่งพิมพ์ */}
               <button
                 type="button"
                 onClick={handlePrint}
-                className="min-h-[36px] px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-sm hover:shadow-emerald-600/20"
+                className="min-h-[36px] px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
               >
                 <Printer className="w-4 h-4" />
-                <span>สั่งพิมพ์ (Print A4)</span>
+                <span>
+                  {isSeparateMode
+                    ? `สั่งพิมพ์ทุกหอ (${separateDormCount} ชุด)`
+                    : 'สั่งพิมพ์ (Print A4)'}
+                </span>
               </button>
 
-              {/* ปุ่มปิด */}
               <button
                 type="button"
                 onClick={onClose}
-                className="min-h-[36px] px-3.5 py-1.5 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-700 hover:text-slate-900 text-xs font-semibold rounded-xl border border-slate-300 transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                className="min-h-[36px] px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-xl border border-slate-300 transition-colors flex items-center gap-1 cursor-pointer"
+                aria-label="ปิดหน้าต่างตัวอย่าง"
+                title="ปิด (Esc)"
               >
                 <X className="w-4 h-4" />
-                <span>ปิด</span>
+                <span className="hidden sm:inline">ปิด</span>
               </button>
             </div>
           </div>
+
+          {/* แถวที่ 2: แผงควบคุมการพิมพ์แยกหอพัก / สถานะ / วันที่รับเข้า / การจัดหน้า & รูปแบบ */}
+          {showLayoutPanel && (
+            <div className="pt-2 border-t border-slate-100 flex flex-col gap-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
+                {/* 1. ปุ่มพิมพ์แยกทุกหอพัก + Dropdown เลือกหอพัก */}
+                <div className="flex flex-col gap-1 bg-emerald-50/70 border border-emerald-200 rounded-xl p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-emerald-950 flex items-center gap-1">
+                      <Building2 className="w-3.5 h-3.5 text-emerald-700" />
+                      หอพักที่ต้องการพิมพ์
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPrintDormitory(SEPARATE_BY_DORM_VALUE)}
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold border transition-colors cursor-pointer ${
+                        isSeparateMode
+                          ? 'bg-emerald-700 text-white border-emerald-800'
+                          : 'bg-white text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                      }`}
+                    >
+                      พิมพ์แยกทุกหอ (1 ชุด/หอ)
+                    </button>
+                  </div>
+                  <select
+                    id="print-dorm-select"
+                    value={printDormitory}
+                    onChange={(e) => setPrintDormitory(e.target.value)}
+                    className="w-full bg-white border border-emerald-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-600 cursor-pointer"
+                  >
+                    <option value={SEPARATE_BY_DORM_VALUE}>
+                      พิมพ์แยกทีละหอพัก (ทุกหอ · {dormCountMap.size} ชุด · {sourceParcels.length} ชิ้น)
+                    </option>
+                    <option value="ALL">
+                      ทุกหอพักรวมกัน ({sourceParcels.length} ชิ้น)
+                    </option>
+                    {dormitoryOptions.map((dormName) => {
+                      const count = dormCountMap.get(dormName) || 0;
+                      const theme = getDormitoryTheme(dormName);
+                      return (
+                        <option key={dormName} value={dormName}>
+                          {dormName} ({theme.basketCode}) · {count} ชิ้น
+                        </option>
+                      );
+                    })}
+                    {(dormCountMap.get('ยังไม่ระบุหอพัก') || 0) > 0 && (
+                      <option value="ยังไม่ระบุหอพัก">
+                        ยังไม่ระบุหอพัก · {dormCountMap.get('ยังไม่ระบุหอพัก')} ชิ้น
+                      </option>
+                    )}
+                  </select>
+                </div>
+
+                {/* 2. เลือกพิมพ์ตามสถานะพัสดุ */}
+                <div className="flex flex-col gap-1 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                  <label
+                    htmlFor="print-status-select"
+                    className="text-[11px] font-bold text-slate-700 flex items-center gap-1"
+                  >
+                    <Filter className="w-3.5 h-3.5 text-slate-500" />
+                    สถานะพัสดุที่พิมพ์
+                  </label>
+                  {onStatusChange && statusFilterOptions ? (
+                    <select
+                      id="print-status-select"
+                      value={selectedStatus}
+                      onChange={(e) => onStatusChange(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-semibold text-slate-900 focus:outline-none focus:border-slate-700 cursor-pointer"
+                    >
+                      {statusFilterOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="px-2 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg truncate">
+                      {selectedStatusLabel}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. วันที่รับเข้า + การเรียงลำดับ */}
+                <div className="flex flex-col gap-1 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                  <div className="flex items-center justify-between gap-1">
+                    <label
+                      htmlFor="print-date-input"
+                      className="text-[11px] font-bold text-slate-700 flex items-center gap-1"
+                    >
+                      <CalendarIcon className="w-3.5 h-3.5 text-slate-500" />
+                      วันที่รับเข้า
+                    </label>
+                    {onDateChange && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onDateChange('')}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                            !selectedDate
+                              ? 'bg-slate-900 text-white border-slate-900'
+                              : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          ทุกวัน
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDateChange(todayIso)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                            selectedDate === todayIso
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-white text-emerald-700 border-emerald-300 hover:bg-emerald-50'
+                          }`}
+                        >
+                          วันนี้
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {onDateChange ? (
+                      <div ref={calendarContainerRef} className="relative flex-1 min-w-0">
+                        <button
+                          id="print-date-input"
+                          type="button"
+                          onClick={() => {
+                            if (selectedDate) {
+                              const parts = selectedDate.split('-');
+                              if (parts.length === 3) {
+                                const y = parseInt(parts[0], 10);
+                                const m = parseInt(parts[1], 10) - 1;
+                                if (!isNaN(y) && !isNaN(m)) {
+                                  setCalViewYearAD(y);
+                                  setCalViewMonth(m);
+                                }
+                              }
+                            }
+                            setIsThaiCalendarOpen((v) => !v);
+                          }}
+                          className="w-full min-w-0 bg-white border border-slate-300 hover:border-slate-500 rounded-lg px-2 py-1 pr-7 text-left text-[11px] font-semibold text-slate-900 flex items-center justify-between gap-1 cursor-pointer focus:outline-none focus:border-slate-700"
+                        >
+                          <span className={`truncate ${selectedDate ? 'text-slate-900' : 'text-slate-500 font-normal'}`}>
+                            {selectedDate ? formatThaiDateDisplay(selectedDate) : 'เลือกวันที่ (ทุกวัน)'}
+                          </span>
+                          <CalendarIcon className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        </button>
+
+                        {selectedDate && (
+                          <button
+                            type="button"
+                            aria-label="ล้างวันที่รับเข้า"
+                            onClick={() => {
+                              onDateChange('');
+                              setIsThaiCalendarOpen(false);
+                            }}
+                            className="absolute right-6 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+
+                        {isThaiCalendarOpen && (
+                          <div className="absolute z-50 mt-1.5 left-0 w-72 bg-white border border-slate-300 rounded-2xl shadow-2xl p-3 space-y-2.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                aria-label="เดือนก่อนหน้า"
+                                onClick={() => {
+                                  if (calViewMonth === 0) {
+                                    setCalViewMonth(11);
+                                    setCalViewYearAD((y) => y - 1);
+                                  } else {
+                                    setCalViewMonth((m) => m - 1);
+                                  }
+                                }}
+                                className="p-1 rounded-lg hover:bg-slate-100 text-slate-700 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-4 h-4" />
+                              </button>
+
+                              <div className="flex items-center gap-1">
+                                <select
+                                  aria-label="เลือกเดือนภาษาไทย"
+                                  value={calViewMonth}
+                                  onChange={(e) => setCalViewMonth(Number(e.target.value))}
+                                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none cursor-pointer"
+                                >
+                                  {THAI_MONTHS.map((mName, idx) => (
+                                    <option key={mName} value={idx}>
+                                      {mName}
+                                    </option>
+                                  ))}
+                                </select>
+                                <select
+                                  aria-label="เลือกปี พ.ศ."
+                                  value={calViewYearAD}
+                                  onChange={(e) => setCalViewYearAD(Number(e.target.value))}
+                                  className="px-1.5 py-0.5 text-[11px] font-bold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none cursor-pointer"
+                                >
+                                  {yearOptionsAD.map((yAD) => (
+                                    <option key={yAD} value={yAD}>
+                                      พ.ศ. {yAD + 543}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <button
+                                type="button"
+                                aria-label="เดือนถัดไป"
+                                onClick={() => {
+                                  if (calViewMonth === 11) {
+                                    setCalViewMonth(0);
+                                    setCalViewYearAD((y) => y + 1);
+                                  } else {
+                                    setCalViewMonth((m) => m + 1);
+                                  }
+                                }}
+                                className="p-1 rounded-lg hover:bg-slate-100 text-slate-700 cursor-pointer"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-7 gap-0.5 text-center">
+                              {THAI_WEEKDAYS.map((wd) => (
+                                <div key={wd} className="text-[10px] font-bold text-slate-500 py-0.5">
+                                  {wd}
+                                </div>
+                              ))}
+                              {calendarDays.map((day, idx) => {
+                                if (day === null) {
+                                  return <div key={`cal-empty-${idx}`} className="h-7" />;
+                                }
+                                const cellIso = `${calViewYearAD}-${String(
+                                  calViewMonth + 1
+                                ).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+                                const isSelected = selectedDate === cellIso;
+                                const isToday = todayIso === cellIso;
+
+                                return (
+                                  <button
+                                    key={cellIso}
+                                    type="button"
+                                    onClick={() => {
+                                      onDateChange(cellIso);
+                                      setIsThaiCalendarOpen(false);
+                                    }}
+                                    className={`h-7 rounded-lg text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-emerald-700 text-white font-bold shadow-xs'
+                                        : isToday
+                                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold'
+                                        : 'text-slate-800 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {day}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <div className="flex items-center justify-between pt-2 border-t border-slate-100 gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onDateChange('');
+                                  setIsThaiCalendarOpen(false);
+                                }}
+                                className="px-2.5 py-1 text-[10.5px] font-semibold text-slate-600 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
+                              >
+                                เว้นว่าง (ทุกวัน)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const now = new Date();
+                                  setCalViewYearAD(now.getFullYear());
+                                  setCalViewMonth(now.getMonth());
+                                  onDateChange(todayIso);
+                                  setIsThaiCalendarOpen(false);
+                                }}
+                                className="px-2.5 py-1 text-[10.5px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
+                              >
+                                เลือกวันนี้
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="flex-1 px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded-lg">
+                        {selectedDate ? formatThaiDateDisplay(selectedDate) : 'ทุกวัน'}
+                      </span>
+                    )}
+                    {onSortChange && sortOptions && (
+                      <div className="relative shrink-0" title="เรียงลำดับรายการ">
+                        <ArrowUpDown className="w-3 h-3 text-slate-400 pointer-events-none absolute left-1.5 top-1/2 -translate-y-1/2" />
+                        <select
+                          aria-label="เรียงลำดับรายการพิมพ์"
+                          value={selectedSort}
+                          onChange={(e) => onSortChange(e.target.value)}
+                          className="pl-5 pr-1.5 py-1 bg-white border border-slate-300 rounded-lg text-[10.5px] font-semibold text-slate-800 max-w-[130px] focus:outline-none cursor-pointer"
+                        >
+                          {sortOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label.split(' [')[0]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4. การจัดหน้า รูปแบบการพิมพ์ */}
+                <div className="flex flex-col gap-1 bg-slate-50 border border-slate-200 rounded-xl p-2">
+                  <span className="text-[11px] font-bold text-slate-700 flex items-center gap-1">
+                    <LayoutTemplate className="w-3.5 h-3.5 text-slate-500" />
+                    การจัดหน้า & รูปแบบการพิมพ์
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setOrientation('portrait')}
+                      className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        !isLandscape
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      แนวตั้ง
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOrientation('landscape')}
+                      className={`flex-1 py-1 px-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        isLandscape
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      แนวนอน
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* แถวตัวเลือกย่อย: ความหนาแน่น / ขนาดตัวอักษร / ขอบกระดาษ / ช่องลงนาม / ซูม */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* ความหนาแน่นแถว */}
+                  <div className="flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-lg p-0.5">
+                    <span className="px-1.5 text-[10px] font-semibold text-slate-500">แถว:</span>
+                    {(
+                      [
+                        { v: 'compact', label: 'กะทัดรัด' },
+                        { v: 'normal', label: 'ปกติ' },
+                        { v: 'comfortable', label: 'กว้าง' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.v}
+                        type="button"
+                        onClick={() => setDensity(opt.v)}
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-semibold cursor-pointer ${
+                          density === opt.v
+                            ? 'bg-white text-emerald-800 font-bold shadow-2xs border border-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* ขนาดตัวอักษร */}
+                  <div className="flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-lg p-0.5">
+                    <span className="px-1.5 text-[10px] font-semibold text-slate-500">ตัวอักษร:</span>
+                    {(['small', 'normal', 'large'] as PrintFontSize[]).map((sz) => (
+                      <button
+                        key={sz}
+                        type="button"
+                        onClick={() => setFontSize(sz)}
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-semibold cursor-pointer ${
+                          fontSize === sz
+                            ? 'bg-white text-emerald-800 font-bold shadow-2xs border border-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {FONT_SIZE_CONFIG[sz].label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* ระยะขอบกระดาษ */}
+                  <div className="flex items-center gap-1 bg-slate-100 border border-slate-200 rounded-lg p-0.5">
+                    <span className="px-1.5 text-[10px] font-semibold text-slate-500">ขอบ:</span>
+                    {(['narrow', 'normal', 'wide'] as PrintMarginPreset[]).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setMarginPreset(m)}
+                        className={`px-2 py-0.5 rounded text-[10.5px] font-semibold cursor-pointer ${
+                          marginPreset === m
+                            ? 'bg-white text-emerald-800 font-bold shadow-2xs border border-slate-200'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {MARGIN_CONFIG[m].label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* แสดงช่องลงนามท้ายชุด */}
+                  <button
+                    type="button"
+                    onClick={() => setShowSignatureFooter((v) => !v)}
+                    className={`px-2.5 py-1 rounded-lg border text-[10.5px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                      showSignatureFooter
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <PenLine className="w-3 h-3" />
+                    <span>ช่องลงนามท้ายชุด: {showSignatureFooter ? 'แสดง' : 'ซ่อน'}</span>
+                  </button>
+                </div>
+
+                {/* ซูม */}
+                <div className="flex items-center bg-slate-100 border border-slate-200 rounded-lg px-1.5 py-0.5 gap-1 text-slate-700 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => setZoomLevel((z) => Math.max(50, z - 10))}
+                    disabled={zoomLevel <= 50}
+                    className="p-0.5 text-slate-500 hover:text-slate-800 disabled:opacity-40 cursor-pointer"
+                    aria-label="ลดขนาดตัวอย่าง"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono font-bold text-[10.5px] w-14 text-center">
+                    ซูม {zoomLevel}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setZoomLevel((z) => Math.min(130, z + 10))}
+                    disabled={zoomLevel >= 130}
+                    className="p-0.5 text-slate-500 hover:text-slate-800 disabled:opacity-40 cursor-pointer"
+                    aria-label="เพิ่มขนาดตัวอย่าง"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setZoomLevel(100)}
+                    className="px-1.5 py-0.5 text-[10px] bg-white hover:bg-slate-50 rounded border border-slate-200 cursor-pointer font-medium"
+                  >
+                    100%
+                  </button>
+                </div>
+              </div>
+
+              {/* แถบข้ามไปยังแต่ละชุดหอพักอย่างรวดเร็วเมื่ออยู่ในโหมดพิมพ์แยกทุกหอ */}
+              {isSeparateMode && manifestGroups.length > 1 && (
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-1 border-t border-slate-100">
+                  <span className="text-[10.5px] font-bold text-slate-500 shrink-0">
+                    ข้ามไปดูชุด:
+                  </span>
+                  {manifestGroups.map((g, idx) => (
+                    <button
+                      key={`jump-${g.key}`}
+                      type="button"
+                      onClick={() => handleJumpToGroup(g.key)}
+                      className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10.5px] font-bold cursor-pointer hover:opacity-90 ${g.theme.bgClass} ${g.theme.borderClass} ${g.theme.textClass}`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full border border-slate-900/20 shrink-0"
+                        style={{ backgroundColor: g.theme.hexColor }}
+                      />
+                      <span>
+                        ชุด {idx + 1}: {g.theme.name} ({g.parcels.length})
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
-      {/* พื้นที่แสดงตัวอย่างเอกสาร A4 แยกทีละหน้า พร้อมหัวกระดาษซ้ำและเลขหน้าที่มุมบนขวา-ล่างขวาทุกหน้า */}
-      <main className="flex-1 overflow-auto print-preview-scroll-area p-4 sm:p-6 lg:p-8 flex justify-center items-start bg-slate-100">
+      {/* พื้นที่แสดงตัวอย่างเอกสาร A4 แยกทีละหน้า (แยก 1 ชุดต่อหอพักเมื่อเลือกพิมพ์แยก) */}
+      <main
+        ref={scrollContainerRef}
+        className="flex-1 overflow-auto print-preview-scroll-area p-4 sm:p-6 lg:p-8 flex justify-center items-start bg-slate-100"
+      >
         <div
           style={{
             transform: zoomLevel !== 100 ? `scale(${zoomLevel / 100})` : undefined,
@@ -1182,60 +1811,88 @@ export const ManifestPrintPreviewModal: React.FC<ManifestPrintPreviewModalProps>
           }}
           className="manifest-pages-stack flex flex-col items-center gap-6"
         >
-          {resolvedPages.map(({ group, chunk, pageNumber, totalPages, pageKey }) => {
-            const colSpan = isLandscape ? 8 : 7;
+          {resolvedPages.map(
+            ({
+              group,
+              groupIdx,
+              totalGroups,
+              chunk,
+              pageNumber,
+              totalPages,
+              isFirstPageOfGroup,
+              isLastPageOfGroup,
+              pageKey,
+            }) => {
+              const colSpan = isLandscape ? 8 : 7;
 
-            return (
-              <section
-                key={pageKey}
-                aria-label={`ใบนำส่ง ${group.dormitory === 'ALL' ? 'ทุกหอพักรวม' : group.theme.name} หน้าที่ ${pageNumber} จาก ${totalPages}`}
-                className={`manifest-a4-page bg-white text-slate-900 shadow-xl rounded-sm py-[19px] px-[23px] border border-slate-300 flex flex-col box-border shrink-0 ${
-                  isLandscape
-                    ? 'w-[1123px] min-h-[794px]'
-                    : 'w-[794px] min-h-[1123px]'
-                }`}
-              >
-                {/* แถวบนสุด: เลขหน้าที่ (หน้าที่ X / Y) ด้านบนของทุกหน้า */}
-                <div className="flex items-center justify-between gap-2 mb-1 pb-1 border-b border-slate-200 text-xs font-mono shrink-0">
-                  <span className="text-[10.5px] font-semibold text-slate-600 truncate">
-                    {group.dormitory === 'ALL'
-                      ? 'ใบนำส่งรวมทุกหอพัก'
-                      : `${group.theme.name} (${group.theme.basketCode})`}
-                  </span>
-                  <span className="font-extrabold text-xs text-slate-900 tabular-nums shrink-0 px-2 py-0.5 rounded bg-slate-100 border border-slate-300 print-page-number">
-                    หน้าที่ {pageNumber} / {totalPages}
-                  </span>
-                </div>
+              return (
+                <section
+                  key={pageKey}
+                  data-preview-group-start={isFirstPageOfGroup ? group.key : undefined}
+                  aria-label={`ใบนำส่ง ${group.dormitory === 'ALL' ? 'ทุกหอพักรวม' : group.theme.name} หน้าที่ ${pageNumber} จาก ${totalPages}`}
+                  style={{
+                    width: `${pageWidthPx}px`,
+                    minHeight: `${pageHeightPx}px`,
+                    padding: `${padVPx}px ${padHPx}px`,
+                  }}
+                  className="manifest-a4-page bg-white text-slate-900 shadow-xl rounded-sm border border-slate-300 flex flex-col box-border shrink-0"
+                >
+                  {/* แถวบนสุด: ชุดหอพัก + เลขหน้าที่ */}
+                  <div className="flex items-center justify-between gap-2 mb-1 pb-1 border-b border-slate-200 text-xs font-mono shrink-0">
+                    <span className="text-[10.5px] font-semibold text-slate-700 truncate">
+                      {isSeparateMode && totalGroups > 1
+                        ? `ชุดที่ ${groupIdx + 1} / ${totalGroups} · ${group.theme.name} (${group.theme.basketCode})`
+                        : group.dormitory === 'ALL'
+                        ? 'ใบนำส่งรวมทุกหอพัก'
+                        : `${group.theme.name} (${group.theme.basketCode})`}
+                    </span>
+                    <span className="font-extrabold text-xs text-slate-900 tabular-nums shrink-0 px-2 py-0.5 rounded bg-slate-100 border border-slate-300 print-page-number">
+                      หน้าที่ {pageNumber} / {totalPages}
+                    </span>
+                  </div>
 
-                {/* หัวกระดาษ (พิมพ์ซ้ำทุกหน้า) */}
-                {renderDocumentHeader(group)}
+                  {/* หัวกระดาษ (พิมพ์ซ้ำทุกหน้า) */}
+                  {renderDocumentHeader(group)}
 
-                {/* ตารางรายการพัสดุสำหรับหน้านี้ */}
-                <div className="w-full overflow-hidden">
-                  <table className="w-full table-fixed border-collapse text-left border border-slate-400 bg-white">
-                    {renderTableHeader()}
-                    <tbody className={isLandscape ? 'table-row-group text-[10.5px]' : 'table-row-group text-[10px]'}>
-                      {chunk.parcels.length === 0 ? (
-                        <tr>
-                          <td colSpan={colSpan} className="py-8 text-center text-slate-500 border border-slate-300">
-                            ไม่มีรายการพัสดุที่ตรงกับเงื่อนไขในขณะนี้
-                          </td>
-                        </tr>
-                      ) : (
-                        chunk.parcels.map((p, idxInPage) =>
-                          renderParcelRow(
-                            p,
-                            chunk.startIndex + idxInPage + 1,
-                            `${pageKey}::${p.id}::${idxInPage}`
+                  {/* ตารางรายการพัสดุสำหรับหน้านี้ */}
+                  <div className="w-full overflow-hidden">
+                    <table className="w-full table-fixed border-collapse text-left border border-slate-400 bg-white">
+                      {renderTableHeader()}
+                      <tbody
+                        className={`table-row-group ${
+                          isLandscape
+                            ? activeFont.tableClassLandscape
+                            : activeFont.tableClassPortrait
+                        }`}
+                      >
+                        {chunk.parcels.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={colSpan}
+                              className="py-8 text-center text-slate-500 border border-slate-300"
+                            >
+                              ไม่มีรายการพัสดุที่ตรงกับเงื่อนไขในขณะนี้
+                            </td>
+                          </tr>
+                        ) : (
+                          chunk.parcels.map((p, idxInPage) =>
+                            renderParcelRow(
+                              p,
+                              chunk.startIndex + idxInPage + 1,
+                              `${pageKey}::${p.id}::${idxInPage}`
+                            )
                           )
-                        )
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            );
-          })}
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* กล่องลงนามส่งมอบ-รับมอบท้ายชุดหอพัก (แสดงหน้าสุดท้ายของแต่ละหอพัก) */}
+                  {showSignatureFooter && isLastPageOfGroup && renderSignatureFooter(group)}
+                </section>
+              );
+            }
+          )}
         </div>
       </main>
     </div>,

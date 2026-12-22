@@ -1979,6 +1979,13 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setCurrentMemberId(matched.memberId);
       setSessionMemberSnapshot({ ...matched, password: '' });
       writeStoredLoginSession(matched);
+      if (typeof window !== 'undefined') {
+        try {
+          window.sessionStorage.setItem(ACTIVE_TAB_SESSION_STORAGE_KEY, 'inbound');
+        } catch {
+          // ignore storage errors
+        }
+      }
       showToast(`เข้าสู่ระบบสำเร็จ: ${matched.fullName} (${matched.role})`, 'success');
       return { success: true, message: 'เข้าสู่ระบบสำเร็จ' };
     },
@@ -2005,6 +2012,13 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setCurrentMemberId(matched.memberId);
         setSessionMemberSnapshot({ ...matched, password: '' });
         writeStoredLoginSession(matched);
+        if (typeof window !== 'undefined') {
+          try {
+            window.sessionStorage.setItem(ACTIVE_TAB_SESSION_STORAGE_KEY, 'inbound');
+          } catch {
+            // ignore storage errors
+          }
+        }
         showToast(`เข้าสู่ระบบด้วย Google สำเร็จ: ${matched.fullName} (${matched.role})`, 'success');
         return { success: true, message: 'เข้าสู่ระบบสำเร็จ' };
       }
@@ -2014,6 +2028,13 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
         setCurrentMemberId(fallbackAdmin.memberId);
         setSessionMemberSnapshot({ ...fallbackAdmin, password: '' });
         writeStoredLoginSession(fallbackAdmin);
+        if (typeof window !== 'undefined') {
+          try {
+            window.sessionStorage.setItem(ACTIVE_TAB_SESSION_STORAGE_KEY, 'inbound');
+          } catch {
+            // ignore storage errors
+          }
+        }
         showToast(
           `เข้าสู่ระบบสำเร็จภายใต้ ${loggedInUser.email || AUTO_CLOUD_EMAIL} (${fallbackAdmin.role})`,
           'success'
@@ -2031,6 +2052,13 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
     setCurrentMemberId(null);
     setSessionMemberSnapshot(null);
     clearStoredLoginSession();
+    if (typeof window !== 'undefined') {
+      try {
+        window.sessionStorage.removeItem(ACTIVE_TAB_SESSION_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    }
     void signOutFirebaseUser().catch(() => {});
     showToast('ออกจากระบบเรียบร้อยแล้ว', 'info');
   }, [showToast]);
