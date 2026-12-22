@@ -18,9 +18,15 @@ const SESSION_SECRET = (() => {
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 const AUTO_CLOUD_OWNER_ID = 'tasawan_app01_pcccr_ac_th';
 
-const supabaseServer = createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth: { persistSession: false, autoRefreshToken: false },
-});
+let cachedSupabaseServer: ReturnType<typeof createClient> | null = null;
+function getSupabaseServer() {
+  if (!cachedSupabaseServer) {
+    cachedSupabaseServer = createClient(SUPABASE_URL, SUPABASE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+  }
+  return cachedSupabaseServer;
+}
 
 const ALL_VALID_MENUS = [
   'inbound',
@@ -454,7 +460,7 @@ async function authenticateRequest(req: Request): Promise<
     };
   }
 
-  const { data, error } = await supabaseServer
+  const { data, error } = await getSupabaseServer()
     .from('members')
     .select('*')
     .eq('member_id', payload.sub)
@@ -553,7 +559,7 @@ Deno.serve(async (req: Request) => {
   // 1. Auth Status
   if (req.method === 'GET' && (route === '/' || route === '/status' || route === '/auth/status')) {
     try {
-      const { count, error } = await supabaseServer
+      const { count, error } = await getSupabaseServer()
         .from('members')
         .select('member_id', { count: 'exact', head: true });
       if (error) {
@@ -605,7 +611,7 @@ Deno.serve(async (req: Request) => {
         return jsonResponse(req, { success: false, status: 'validation_error', message: 'กรุณากำหนดรหัสผ่านความยาว 6-100 ตัวอักษร' }, 400);
       }
 
-      const { count, error: countErr } = await supabaseServer
+      const { count, error: countErr } = await getSupabaseServer()
         .from('members')
         .select('member_id', { count: 'exact', head: true });
       if (countErr) {
@@ -635,7 +641,7 @@ Deno.serve(async (req: Request) => {
         created_at: nowIso,
         updated_at: nowIso,
       };
-      const { error: insertErr } = await supabaseServer.from('members').insert([newRow]);
+      const { error: insertErr } = await getSupabaseServer().from('members').insert([newRow]);
       if (insertErr) throw insertErr;
 
       const safeMember = mapRowToSafeMemberDto(newRow);
@@ -688,7 +694,7 @@ Deno.serve(async (req: Request) => {
 
     try {
       const escapedPattern = escapePostgresLikePattern(displayUser);
-      const { data: ilikeData, error: ilikeErr } = await supabaseServer
+      const { data: ilikeData, error: ilikeErr } = await getSupabaseServer()
         .from('members')
         .select('*')
         .ilike('username', escapedPattern)
@@ -699,7 +705,7 @@ Deno.serve(async (req: Request) => {
         .filter((row) => normalizeUsername(row.username) === normUser);
 
       if (candidateRows.length === 0) {
-        const { data: allData, error: allErr } = await supabaseServer.from('members').select('*').limit(500);
+        const { data: allData, error: allErr } = await getSupabaseServer().from('members').select('*').limit(500);
         if (allErr) throw allErr;
         candidateRows = ((Array.isArray(allData) ? allData : []) as Record<string, unknown>[])
           .filter((row) => normalizeUsername(row.username) === normUser);
@@ -750,7 +756,7 @@ Deno.serve(async (req: Request) => {
               ? normPass.trim()
               : normPass;
           const upgradedHash = await hashPasswordScrypt(passwordToHash);
-          const { error: upgradeErr } = await supabaseServer
+          const { error: upgradeErr } = await getSupabaseServer()
             .from('members')
             .update({ password: upgradedHash, updated_at: new Date().toISOString() })
             .eq('member_id', String(finalRow.member_id));
@@ -804,7 +810,7 @@ Deno.serve(async (req: Request) => {
     const authRes = await requireAdmin(req);
     if (!authRes.ok) return authRes.response;
     try {
-      const { data, error } = await supabaseServer.from('members').select('*').limit(500);
+      const { data, error } = await getSupabaseServer().from('members').select('*').limit(500);
       if (error) throw error;
       const members = ((Array.isArray(data) ? data : []) as Record<string, unknown>[]).map(mapRowToSafeMemberDto);
       return jsonResponse(req, {
@@ -836,12 +842,12 @@ Deno.serve(async (req: Request) => {
 
       let existingRow: Record<string, unknown> | null = null;
       if (inputMemberId) {
-        const { data, error } = await supabaseServer.from('members').select('*').eq('member_id', inputMemberId).limit(1);
+        const { data, error } = await getSupabaseServer().from('members').select('*').eq('member_id', inputMemberId).limit(1);
         if (error) throw error;
         if (Array.isArray(data) && data.length > 0) existingRow = data[0] as Record<string, unknown>;
       }
 
-      const { data: allRowsData, error: allRowsErr } = await supabaseServer.from('members').select('member_id, username').limit(500);
+      const { data: allRowsData, error: allRowsErr } = await getSupabaseServer().from('members').select('member_id, username').limit(500);
       if (allRowsErr) throw allRowsErr;
       const allRows = (Array.isArray(allRowsData) ? allRowsData : []) as Record<string, unknown>[];
       const duplicate = allRows.find(
@@ -892,7 +898,7 @@ Deno.serve(async (req: Request) => {
         created_at: existingRow ? String(existingRow.created_at || nowIso) : nowIso,
         updated_at: nowIso,
       };
-      const { error: saveErr } = await supabaseServer.from('members').upsert([rowToSave], { onConflict: 'member_id' });
+      const { error: saveErr } = await getSupabaseServer().from('members').upsert([rowToSave], { onConflict: 'member_id' });
       if (saveErr) throw saveErr;
       return jsonResponse(req, { success: true, member: mapRowToSafeMemberDto(rowToSave) });
     } catch {
@@ -910,7 +916,7 @@ Deno.serve(async (req: Request) => {
       if (!body.memberId || !memberId) {
         return jsonResponse(req, { success: false, message: 'ไม่พบรหัสสมาชิกที่ต้องการลบ' }, 400);
       }
-      const { data: allRowsData, error: allErr } = await supabaseServer.from('members').select('member_id, role, active').limit(500);
+      const { data: allRowsData, error: allErr } = await getSupabaseServer().from('members').select('member_id, role, active').limit(500);
       if (allErr) throw allErr;
       const allRows = (Array.isArray(allRowsData) ? allRowsData : []) as Record<string, unknown>[];
       const target = allRows.find((r) => String(r.member_id) === memberId);
@@ -923,7 +929,7 @@ Deno.serve(async (req: Request) => {
       if (String(target.role) === 'ผู้ดูแลระบบ' && remainingAdmins.length === 0) {
         return jsonResponse(req, { success: false, message: 'ไม่สามารถลบผู้ดูแลระบบคนสุดท้ายของระบบได้' }, 400);
       }
-      const { error: delErr } = await supabaseServer.from('members').delete().eq('member_id', memberId);
+      const { error: delErr } = await getSupabaseServer().from('members').delete().eq('member_id', memberId);
       if (delErr) throw delErr;
       return jsonResponse(req, { success: true });
     } catch {
@@ -936,7 +942,7 @@ Deno.serve(async (req: Request) => {
     const authRes = await requireAdmin(req);
     if (!authRes.ok) return authRes.response;
     try {
-      const { data, error } = await supabaseServer.from('members').select('*').limit(500);
+      const { data, error } = await getSupabaseServer().from('members').select('*').limit(500);
       if (error) throw error;
       const rows = (Array.isArray(data) ? data : []) as Record<string, unknown>[];
       let upgradedCount = 0;
@@ -949,13 +955,13 @@ Deno.serve(async (req: Request) => {
         }
         if (!currentPw) continue;
         const hashed = await hashPasswordScrypt(normalizePassword(currentPw));
-        const { error: updErr } = await supabaseServer
+        const { error: updErr } = await getSupabaseServer()
           .from('members')
           .update({ password: hashed, updated_at: new Date().toISOString() })
           .eq('member_id', String(row.member_id));
         if (!updErr) upgradedCount += 1;
       }
-      const { data: refreshed } = await supabaseServer.from('members').select('*').limit(500);
+      const { data: refreshed } = await getSupabaseServer().from('members').select('*').limit(500);
       const members = ((Array.isArray(refreshed) ? refreshed : []) as Record<string, unknown>[]).map(mapRowToSafeMemberDto);
       return jsonResponse(req, {
         success: true,

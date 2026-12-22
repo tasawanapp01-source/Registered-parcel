@@ -95,7 +95,29 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4`;
+        uses: actions/deploy-pages@v4
+
+  deploy-supabase-auth:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: 2. Setup Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: 3. Deploy auth-api Edge Function (if SUPABASE_ACCESS_TOKEN secret is set)
+        env:
+          SUPABASE_ACCESS_TOKEN: \${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: \${{ secrets.SUPABASE_PROJECT_REF || vars.SUPABASE_PROJECT_REF || 'dfzucqnxvncbfnmtugcd' }}
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "Skipping Edge Function deploy (SUPABASE_ACCESS_TOKEN not configured in GitHub Secrets)."
+            exit 0
+          fi
+          supabase functions deploy auth-api --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt`;
 
 const VITE_CONFIG_CODE = `import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -220,6 +242,28 @@ echo     steps:
 echo       - name: Deploy to GitHub Pages
 echo         id: deployment
 echo         uses: actions/deploy-pages@v4
+echo.
+echo   deploy-supabase-auth:
+echo     runs-on: ubuntu-latest
+echo     steps:
+echo       - name: 1. Checkout Source Code
+echo         uses: actions/checkout@v4
+echo.
+echo       - name: 2. Setup Supabase CLI
+echo         uses: supabase/setup-cli@v1
+echo         with:
+echo           version: latest
+echo.
+echo       - name: 3. Deploy auth-api Edge Function ^(if SUPABASE_ACCESS_TOKEN secret is set^)
+echo         env:
+echo           SUPABASE_ACCESS_TOKEN: \${{ secrets.SUPABASE_ACCESS_TOKEN }}
+echo           SUPABASE_PROJECT_REF: \${{ secrets.SUPABASE_PROJECT_REF ^|^| vars.SUPABASE_PROJECT_REF ^|^| 'dfzucqnxvncbfnmtugcd' }}
+echo         run: ^|
+echo           if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+echo             echo "Skipping Edge Function deploy ^(SUPABASE_ACCESS_TOKEN not configured in GitHub Secrets^)."
+echo             exit 0
+echo           fi
+echo           supabase functions deploy auth-api --project-ref "$SUPABASE_PROJECT_REF" --no-verify-jwt
 ) > ".github\\workflows\\deploy.yml"
 
 echo [สำเร็จ] สร้างไฟล์ .github\\workflows\\deploy.yml และ public\\.nojekyll เรียบร้อยแล้ว!

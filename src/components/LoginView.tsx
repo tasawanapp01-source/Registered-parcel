@@ -287,9 +287,9 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
                   <span className="leading-relaxed font-medium block">{authDbMessage}</span>
                   {authDbMessage.includes('auth-api') && (
                     <span className="block text-[11px] text-amber-800/90 leading-relaxed">
-                      ระบบบน GitHub Pages จะเชื่อมต่อฟังก์ชัน{' '}
-                      <code className="font-mono font-semibold">supabase/functions/auth-api</code>{' '}
-                      บน Supabase โดยอัตโนมัติโดยไม่ต้องตั้งค่า CORS หรือ URL เพิ่มเติม
+                      เพิ่ม <code className="font-mono font-semibold">SUPABASE_ACCESS_TOKEN</code>{' '}
+                      ใน GitHub Secrets แล้วสั่ง Run Workflow อีกครั้ง เพื่อให้ GitHub Deploy{' '}
+                      <code className="font-mono font-semibold">auth-api</code> ขึ้น Supabase อัตโนมัติ
                       (การค้นหาพัสดุด้านล่างใช้งานได้ทันที)
                     </span>
                   )}
