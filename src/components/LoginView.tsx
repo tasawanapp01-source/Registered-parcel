@@ -11,6 +11,7 @@ import {
   Search,
   Eye,
   EyeOff,
+  Loader2,
 } from 'lucide-react';
 import { useParcelSystem } from '../context/ParcelSystemContext';
 
@@ -26,13 +27,19 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setErrorMsg('');
     setIsSubmitting(true);
-    const result = loginWithCredentials(username, password);
-    if (!result.success) {
-      setErrorMsg(result.message);
+    try {
+      const result = await loginWithCredentials(username, password);
+      if (!result.success) {
+        setErrorMsg(result.message);
+        setIsSubmitting(false);
+      }
+    } catch {
+      setErrorMsg('ไม่สามารถติดต่อฐานข้อมูล Supabase เพื่อตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง');
       setIsSubmitting(false);
     }
   };
@@ -106,10 +113,11 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
                   type="text"
                   autoComplete="username"
                   required
+                  disabled={isSubmitting}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   placeholder="กรอกชื่อผู้ใช้งาน"
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 hover:bg-slate-100/60 focus:bg-white border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 transition-all"
+                  className="w-full pl-10 pr-4 py-2.5 bg-slate-50 hover:bg-slate-100/60 focus:bg-white border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 transition-all disabled:opacity-60"
                 />
               </div>
             </div>
@@ -130,10 +138,11 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   required
+                  disabled={isSubmitting}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="กรอกรหัสผ่าน"
-                  className="w-full pl-10 pr-11 py-2.5 bg-slate-50 hover:bg-slate-100/60 focus:bg-white border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 transition-all"
+                  className="w-full pl-10 pr-11 py-2.5 bg-slate-50 hover:bg-slate-100/60 focus:bg-white border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-600 transition-all disabled:opacity-60"
                 />
                 <button
                   type="button"
@@ -154,10 +163,19 @@ export const LoginView: React.FC<LoginViewProps> = ({ onOpenPublicSearch }) => {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full mt-3 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-semibold text-sm rounded-xl transition-all shadow-md shadow-indigo-600/25 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full mt-3 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-semibold text-sm rounded-xl transition-all shadow-md shadow-indigo-600/25 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <span>เข้าสู่ระบบ</span>
-              <ArrowRight className="w-4 h-4" />
+              {isSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>กำลังตรวจสอบข้อมูล...</span>
+                </>
+              ) : (
+                <>
+                  <span>เข้าสู่ระบบ</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
             </button>
           </form>
 

@@ -1022,6 +1022,118 @@ export async function saveBatchDirectlyToSupabase(
   return { uploadedCount };
 }
 
+export interface SupabaseAuthResult {
+  success: boolean;
+  message: string;
+  member?: Member;
+  connectionFailed?: boolean;
+  schemaMissing?: boolean;
+}
+
+/**
+ * ตรวจสอบชื่อผู้ใช้งาน (Username) และรหัสผ่าน (Password) จากตาราง members ใน Supabase โดยตรงเท่านั้น
+ */
+export async function authenticateMemberInSupabase(
+  usernameInput: string,
+  passwordInput: string
+): Promise<SupabaseAuthResult> {
+  const rawUser = String(usernameInput ?? '').trim();
+  const cleanUserLower = rawUser.toLowerCase();
+  const cleanPass = String(passwordInput ?? '').trim();
+
+  if (!rawUser || !cleanPass) {
+    return {
+      success: false,
+      message: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่านให้ครบถ้วน',
+    };
+  }
+
+  try {
+    // 1. ค้นหาแบบตรงตัวก่อนด้วย parameterized query
+    const { data: exactRows, error: exactErr } = await supabase
+      .from('members')
+      .select('*')
+      .eq('username', rawUser)
+      .limit(5);
+
+    if (exactErr) {
+      const schemaMissing = isSupabaseTableMissingError(exactErr);
+      return {
+        success: false,
+        connectionFailed: true,
+        schemaMissing,
+        message: schemaMissing
+          ? 'ยังไม่ได้สร้างตารางสมาชิก (members) ในฐานข้อมูล Supabase'
+          : 'ไม่สามารถติดต่อฐานข้อมูล Supabase เพื่อตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง',
+      };
+    }
+
+    let candidateRows = (exactRows || []) as Record<string, unknown>[];
+
+    // 2. หากไม่พบแบบตรงตัวพิมพ์เล็ก/ใหญ่ ให้ค้นหาแบบไม่สนตัวพิมพ์โดย escape wildcard (% _ \)
+    if (candidateRows.length === 0) {
+      const escapedForIlike = rawUser.replace(/[\\%_]/g, '\\$&');
+      const { data: ciRows, error: ciErr } = await supabase
+        .from('members')
+        .select('*')
+        .ilike('username', escapedForIlike)
+        .limit(5);
+
+      if (ciErr) {
+        const schemaMissing = isSupabaseTableMissingError(ciErr);
+        return {
+          success: false,
+          connectionFailed: true,
+          schemaMissing,
+          message: schemaMissing
+            ? 'ยังไม่ได้สร้างตารางสมาชิก (members) ในฐานข้อมูล Supabase'
+            : 'ไม่สามารถติดต่อฐานข้อมูล Supabase เพื่อตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง',
+        };
+      }
+
+      candidateRows = (ciRows || []) as Record<string, unknown>[];
+    }
+
+    // ตรวจสอบความตรงกันของ username และ password แบบตรงตัวเพื่อป้องกัน wildcard matching
+    const matchedRow = candidateRows.find(
+      (row) =>
+        String(row.username ?? '').trim().toLowerCase() === cleanUserLower &&
+        String(row.password ?? '') === cleanPass
+    );
+
+    if (!matchedRow) {
+      return {
+        success: false,
+        message: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง',
+      };
+    }
+
+    const member = fromMemberRow(matchedRow);
+    if (!member.active) {
+      return {
+        success: false,
+        message: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ',
+      };
+    }
+
+    return {
+      success: true,
+      member: { ...member, password: '' },
+      message: 'เข้าสู่ระบบสำเร็จ',
+    };
+  } catch (error) {
+    const schemaMissing = isSupabaseTableMissingError(error);
+    return {
+      success: false,
+      connectionFailed: true,
+      schemaMissing,
+      message: schemaMissing
+        ? 'ยังไม่ได้สร้างตารางสมาชิก (members) ในฐานข้อมูล Supabase'
+        : 'ไม่สามารถติดต่อฐานข้อมูล Supabase เพื่อตรวจสอบสิทธิ์ได้ กรุณาลองใหม่อีกครั้ง',
+    };
+  }
+}
+
 /**
  * ค้นหานักเรียนรายบุคคลจาก Supabase (Fallback เมื่อไม่พบในแคชในเครื่อง)
  */

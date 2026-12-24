@@ -40,6 +40,7 @@ import {
   fetchCloudDataDirectly as fetchLegacyFirestoreDataDirectly,
 } from '../services/firebase';
 import {
+  authenticateMemberInSupabase,
   initializeDefaultSupabaseDataIfEmpty,
   fetchCloudDataFromSupabase,
   saveBatchDirectlyToSupabase,
@@ -104,7 +105,7 @@ interface ParcelSystemContextValue {
   allowedMenusForCurrentMember: AppMenuKey[];
   canCurrentMemberEdit: boolean;
   canCurrentMemberDelete: boolean;
-  loginWithCredentials: (username: string, password: string) => { success: boolean; message: string };
+  loginWithCredentials: (username: string, password: string) => Promise<{ success: boolean; message: string }>;
   loginWithGoogleAccount: () => Promise<{ success: boolean; message: string }>;
   logoutMember: () => void;
   upsertMember: (input: UpsertMemberInput) => Promise<Member>;
@@ -268,7 +269,7 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
   // ข้อมูลทั้งหมดโหลดและบันทึกโดยตรงกับ Supabase (ไม่มีการจัดเก็บใน localStorage หรือฐานข้อมูลในเครื่อง)
   const [students, setStudents] = useState<Student[]>([]);
   const [parcels, setParcels] = useState<Parcel[]>([]);
-  const [members, setMembers] = useState<Member[]>(INITIAL_MEMBERS);
+  const [members, setMembers] = useState<Member[]>([]);
   const [rolePermissions, setRolePermissions] = useState<RolePermission[]>(INITIAL_ROLE_PERMISSIONS);
   const [parcelRateLimitConfig, setParcelRateLimitConfig] = useState<ParcelRateLimitConfig>(
     DEFAULT_PARCEL_RATE_LIMIT_CONFIG
@@ -587,7 +588,7 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
       const sortedParcels = [...data.parcels].sort(
         (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
-      const loadedMembers = data.members.length > 0 ? data.members : INITIAL_MEMBERS;
+      const loadedMembers = data.members;
       const loadedRoles =
         data.rolePermissions.length > 0 ? data.rolePermissions : INITIAL_ROLE_PERMISSIONS;
       const loadedRateConfig = data.rateLimitConfig || DEFAULT_PARCEL_RATE_LIMIT_CONFIG;
@@ -1956,26 +1957,47 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
   }, [currentMember, rolePermissions]);
 
   const loginWithCredentials = useCallback(
-    (usernameInput: string, passwordInput: string): { success: boolean; message: string } => {
-      const cleanUser = usernameInput.trim().toLowerCase();
-      const cleanPass = passwordInput.trim();
+    async (
+      usernameInput: string,
+      passwordInput: string
+    ): Promise<{ success: boolean; message: string }> => {
+      const result = await authenticateMemberInSupabase(usernameInput, passwordInput);
 
-      if (!cleanUser || !cleanPass) {
-        return { success: false, message: 'กรุณากรอกชื่อผู้ใช้และรหัสผ่านให้ครบถ้วน' };
+      setQuotaMetrics((prev) => ({
+        ...prev,
+        supabaseReadsUsed: prev.supabaseReadsUsed + 1,
+      }));
+
+      if (result.schemaMissing) {
+        setSupabaseSchemaMissing(true);
+        supabaseSchemaMissingRef.current = true;
+        setSupabaseConnectionStatus('schema_missing');
+        supabaseConnectionStatusRef.current = 'schema_missing';
+      } else if (result.connectionFailed) {
+        setSupabaseConnectionStatus('disconnected');
+        supabaseConnectionStatusRef.current = 'disconnected';
+      } else {
+        setSupabaseSchemaMissing(false);
+        supabaseSchemaMissingRef.current = false;
+        setSupabaseConnectionStatus('connected');
+        supabaseConnectionStatusRef.current = 'connected';
       }
 
-      const matched = members.find(
-        (m) => m.username.trim().toLowerCase() === cleanUser && m.password === cleanPass
-      );
-
-      if (!matched) {
-        return { success: false, message: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง' };
+      if (!result.success || !result.member) {
+        return { success: false, message: result.message };
       }
 
-      if (!matched.active) {
-        return { success: false, message: 'บัญชีผู้ใช้นี้ถูกระงับการใช้งานชั่วคราว กรุณาติดต่อผู้ดูแลระบบ' };
-      }
-
+      const matched = result.member;
+      // ซิงก์ข้อมูลสมาชิกที่ยืนยันตัวตนจาก Supabase เข้า state เพื่อให้ใช้งานได้ทันทีไม่ต้องรอโหลดข้อมูลทั้งหมด
+      setMembers((prev) => {
+        const exists = prev.some((m) => m.memberId === matched.memberId);
+        if (exists) {
+          return prev.map((m) =>
+            m.memberId === matched.memberId ? { ...m, ...matched, password: m.password } : m
+          );
+        }
+        return [...prev, matched];
+      });
       setCurrentMemberId(matched.memberId);
       setSessionMemberSnapshot({ ...matched, password: '' });
       writeStoredLoginSession(matched);
@@ -1989,7 +2011,7 @@ export const ParcelSystemProvider: React.FC<{ children: React.ReactNode }> = ({ 
       showToast(`เข้าสู่ระบบสำเร็จ: ${matched.fullName} (${matched.role})`, 'success');
       return { success: true, message: 'เข้าสู่ระบบสำเร็จ' };
     },
-    [members, showToast]
+    [showToast]
   );
 
   const loginWithGoogleAccount = useCallback(async (): Promise<{
